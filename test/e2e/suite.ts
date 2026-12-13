@@ -1,0 +1,46 @@
+// Runs inside a real VS Code instance (see scripts/e2e.ts).
+import * as assert from 'node:assert/strict';
+import * as vscode from 'vscode';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function hoverAt(doc: vscode.TextDocument, needle: string, until: (t: string) => boolean): Promise<string> {
+  const pos = doc.positionAt(doc.getText().indexOf(needle) + 1);
+  let text = '';
+  for (let i = 0; i < 80; i++) {
+    const hovers = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', doc.uri, pos);
+    text = hovers.flatMap((h) => h.contents.map((c) => (typeof c === 'string' ? c : (c as vscode.MarkdownString).value))).join('\n');
+    if (until(text)) return text;
+    await sleep(250);
+  }
+  return text;
+}
+
+export async function run(): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders![0].uri;
+  const doc = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(folder, 'src/app.ts'));
+  await vscode.window.showTextDocument(doc);
+
+  // In the build: exact number from source maps, plus the per-import estimate.
+  const shaky = await hoverAt(doc, `'shaky'`, (t) => t.includes('in your build') && t.includes('This import alone'));
+  assert.match(shaky, /\*\*shaky\*\* `1\.2\.3`/);
+  assert.match(shaky, /in your build/);
+  assert.match(shaky, /This import alone/);
+
+  // Not in the build: falls back to the estimate.
+  const blob = await hoverAt(doc, `'blob'`, (t) => t.includes('Estimated'));
+  assert.match(blob, /Estimated: \*\*[\d.]+ k?B\*\* gzip · [\d.]+ k?B min · [\d.]+ k?B brotli/);
+
+  const types = await hoverAt(doc, `'typed'`, (t) => t.includes('Type-only'));
+  assert.match(types, /costs \*\*0 B\*\*/);
+
+  const missing = await hoverAt(doc, `'not-there'`, (t) => t.includes('Not installed'));
+  assert.match(missing, /Not installed/);
+
+  // Commands are registered.
+  const all = await vscode.commands.getCommands(true);
+  for (const c of ['truesize.toggle', 'truesize.rescanBuild', 'truesize.clearCache', 'truesize.showBuild']) {
+    assert.ok(all.includes(c), `missing command ${c}`);
+  }
+  console.log('[e2e] all checks passed');
+}

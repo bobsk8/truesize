@@ -1,0 +1,179 @@
+{
+  "name": "truesize",
+  "publisher": "bobsk8",
+  "displayName": "TrueSize — Import Cost from your real build",
+  "description": "See what every import really costs, inline. Exact numbers from your own build's source maps, fast local estimates before you build. No network, no CPU spikes.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "author": "Rodrigo Prado",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bobsk8/truesize"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "keywords": [
+    "import cost",
+    "bundle size",
+    "package size",
+    "bundle analyzer",
+    "source map",
+    "tree shaking",
+    "performance",
+    "javascript",
+    "typescript",
+    "react",
+    "vite",
+    "webpack",
+    "nextjs"
+  ],
+  "categories": [
+    "Visualization",
+    "Linters",
+    "Other"
+  ],
+  "activationEvents": [
+    "onLanguage:javascript",
+    "onLanguage:javascriptreact",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:vue",
+    "onLanguage:svelte",
+    "onLanguage:astro"
+  ],
+  "main": "./out/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "TrueSize reads node_modules and build output from disk."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "truesize.toggle",
+        "title": "TrueSize: Toggle inline sizes"
+      },
+      {
+        "command": "truesize.showBuild",
+        "title": "TrueSize: Show heaviest packages in build"
+      },
+      {
+        "command": "truesize.rescanBuild",
+        "title": "TrueSize: Rescan build output"
+      },
+      {
+        "command": "truesize.clearCache",
+        "title": "TrueSize: Clear size cache"
+      }
+    ],
+    "configuration": {
+      "title": "TrueSize",
+      "properties": {
+        "truesize.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the size of each import inline."
+        },
+        "truesize.metric": {
+          "type": "string",
+          "enum": [
+            "gzip",
+            "brotli",
+            "minified"
+          ],
+          "default": "gzip",
+          "description": "Which size to show inline."
+        },
+        "truesize.platform": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "browser",
+            "node"
+          ],
+          "default": "auto",
+          "description": "Target used for estimates. 'auto' tries browser first and falls back to node when a package needs Node built-ins."
+        },
+        "truesize.warnKB": {
+          "type": "number",
+          "default": 25,
+          "minimum": 0,
+          "description": "Imports at or above this size (kB, in the chosen metric) are highlighted as a warning."
+        },
+        "truesize.errorKB": {
+          "type": "number",
+          "default": 75,
+          "minimum": 0,
+          "description": "Imports at or above this size (kB, in the chosen metric) are highlighted as an error."
+        },
+        "truesize.problems": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also report imports above the thresholds in the Problems panel."
+        },
+        "truesize.showTypeOnly": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mark type-only imports as free (0 B)."
+        },
+        "truesize.build.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Read source maps from your build output to show exact, real sizes (marked ✓)."
+        },
+        "truesize.build.sourceMapGlobs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "dist/**/*.js.map",
+            "build/**/*.js.map",
+            "out/**/*.js.map",
+            ".next/static/**/*.js.map",
+            ".output/public/**/*.js.map",
+            ".svelte-kit/output/client/**/*.js.map"
+          ],
+          "description": "Glob patterns (relative to each workspace folder) of client build source maps."
+        },
+        "truesize.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Package names to never measure."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run typecheck && node esbuild.mjs --production",
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run",
+    "bench": "esbuild scripts/accuracy.ts --bundle --platform=node --format=cjs --external:esbuild --log-level=warning --outfile=out/accuracy.cjs && node out/accuracy.cjs",
+    "package": "vsce package",
+    "e2e": "npm run build && esbuild test/e2e/suite.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/e2e/suite.cjs --log-level=warning && esbuild scripts/e2e.ts --bundle --platform=node --format=cjs --external:esbuild --external:@vscode/test-electron --outfile=out/e2e/run.cjs --log-level=warning && node out/e2e/run.cjs"
+  },
+  "dependencies": {
+    "esbuild": "^0.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.0.0"
+  }
+}

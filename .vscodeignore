@@ -1,0 +1,8 @@
+**
+!out/extension.js
+!node_modules/esbuild/**
+!node_modules/@esbuild/**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE

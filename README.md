@@ -1,0 +1,86 @@
+# TrueSize — Import Cost from your real build
+
+See what every import costs, right next to it. Exact numbers from your own build, instant estimates before you build. No network. No CPU spikes.
+
+```js
+import { debounce } from 'lodash';      ✓ 26 kB
+import dayjs from 'dayjs';              3.1 kB
+import type { User } from './types';    0 B · type
+```
+
+## Why TrueSize
+
+| | Import Cost (classic) | TrueSize |
+|---|---|---|
+| Where the number comes from | a separate webpack run per import | **your real build** (✓), or a fast esbuild estimate |
+| Accuracy vs. a real Vite build | not published | **1.8 % mean error** on 10 popular packages ([benchmark](#accuracy)) |
+| CPU | known to pin the CPU | measured in the background, at most 2 at a time, with timeouts and a persistent cache |
+| Network | none | none: nothing leaves your machine, so private packages work too |
+| Type-only imports | measured as if they were code | shown as **0 B** |
+
+## How it works
+
+**1. Exact, from your build (✓).** When your build writes source maps, TrueSize reads them and charges every emitted byte to the package that produced it. That works with any bundler (Vite, webpack, Next.js, esbuild, Rollup, Parcel) because they all write standard source maps. A ✓ number is what really ships, tree-shaking and all.
+
+Turn source maps on once:
+
+- Vite: `build: { sourcemap: true }` (or `'hidden'`)
+- webpack: `devtool: 'source-map'`
+- Next.js: `productionBrowserSourceMaps: true`
+
+TrueSize watches the output folders and updates as soon as a build finishes. It ignores a build that is older than the package you installed.
+
+**2. Estimated, before you build.** For anything not in a build yet, TrueSize bundles just what the import statement uses with esbuild (minified, tree-shaken, production mode). It uses the version installed in your `node_modules` and leaves out peer dependencies such as `react` for `react-dom`, because your app already pays for those once.
+
+## What you get
+
+- **Inline size** for every import, `require` and dynamic `import()`. It turns yellow or red above your thresholds.
+- **Hover** with the exact build figure, this import's own cost (min / gzip / brotli), what the package is made of, and a lighter option for well-known heavy packages.
+- **Status bar** with the total for the current file. Click it for the heaviest packages in your build.
+- **Problems panel** (optional) for imports over budget.
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `truesize.metric` | `gzip` | `gzip`, `brotli` or `minified` |
+| `truesize.warnKB` / `truesize.errorKB` | `25` / `75` | Highlight thresholds |
+| `truesize.problems` | `false` | Report imports over the thresholds as problems |
+| `truesize.build.sourceMapGlobs` | `dist/`, `build/`, `out/`, `.next/static/`… | Where to look for client source maps |
+| `truesize.platform` | `auto` | Browser first, Node when a package needs Node built-ins |
+| `truesize.exclude` | `[]` | Packages never to measure |
+
+## Accuracy
+
+`npm run bench` installs popular packages, builds a one-import app for each with Vite 6, and compares the estimate with what the build actually shipped:
+
+| Import | Estimate (min) | Real Vite build (min) | Error |
+|---|---|---|---|
+| `{ debounce }` from lodash | 72,769 | 71,833 | 1.3 % |
+| `{ debounce }` from lodash-es | 2,370 | 2,229 | 6.3 % |
+| dayjs | 7,148 | 7,021 | 1.8 % |
+| `{ format }` from date-fns | 19,842 | 20,734 | −4.3 % |
+| react | 7,887 | 7,894 | −0.1 % |
+| `{ createRoot }` from react-dom/client | 213,017 | 213,128 | −0.1 % |
+| axios | 59,438 | 60,063 | −1.0 % |
+| `{ z }` from zod | 59,426 | 59,772 | −0.6 % |
+| `{ nanoid }` from nanoid | 177 | 173 | 2.3 % |
+| `{ h, render }` from preact | 10,850 | 10,789 | 0.6 % |
+
+The ✓ build numbers need no benchmark: they *are* the build. The test suite checks the source-map attribution against esbuild's own per-module byte counts.
+
+## Development
+
+```sh
+npm install
+npm test          # unit tests (vitest)
+npm run e2e       # end-to-end in a real VS Code
+npm run bench     # accuracy vs. real Vite builds
+npm run build     # bundle to out/extension.js
+```
+
+esbuild ships a native binary per platform, so release builds use platform-specific packages (`vsce package --target win32-x64`, `linux-x64`, `darwin-arm64`…), each with the matching `@esbuild/*` binary installed.
+
+## License
+
+MIT
