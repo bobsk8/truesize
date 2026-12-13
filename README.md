@@ -8,6 +8,14 @@ import dayjs from 'dayjs';              3.1 kB
 import type { User } from './types';    0 B · type
 ```
 
+![Inline sizes and the hover table](resources/hover.jpg)
+
+## Status bar
+
+Total for the open file, the heaviest imports and your whole build at a glance. It turns yellow when the file goes over your budget.
+
+![Status bar tooltip](resources/statusbar.jpg)
+
 ## Why TrueSize
 
 | | Import Cost (classic) | TrueSize |

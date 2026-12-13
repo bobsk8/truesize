@@ -5,6 +5,7 @@ import { APP, UNKNOWN } from './core/buildReport';
 import { SizeCache } from './core/cache';
 import { Engine, shownSize, type EngineSettings, type Item, type Metric } from './core/engine';
 import { formatAge, formatBytes } from './core/format';
+import { alignColumns, visualWidth } from './core/layout';
 import { BuildWatcher } from './buildWatcher';
 
 const LANGUAGES = ['javascript', 'javascriptreact', 'typescript', 'typescriptreact', 'vue', 'svelte', 'astro'];
@@ -31,7 +32,7 @@ function readSettings(): Settings {
   };
 }
 
-type Level = 'normal' | 'warn' | 'error';
+type Level = 'light' | 'normal' | 'warn' | 'error';
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const log = vscode.window.createOutputChannel('TrueSize');
@@ -42,14 +43,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let settings = readSettings();
   const itemsByDoc = new Map<string, Item[]>();
 
-  const decoration = (color: string) => vscode.window.createTextEditorDecorationType({
-    after: { color: new vscode.ThemeColor(color), margin: '0 0 0 2ch' },
-    rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
-  });
+  const decoration = (color: string, extra: vscode.ThemableDecorationAttachmentRenderOptions = {}) =>
+    vscode.window.createTextEditorDecorationType({
+      after: { color: new vscode.ThemeColor(color), ...extra },
+      rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
+    });
+  // Weight scale: tiny imports fade into the background, heavy ones stand out.
   const decorations: Record<Level, vscode.TextEditorDecorationType> = {
+    light: decoration('editorCodeLens.foreground', { textDecoration: 'none; opacity: 0.55' }),
     normal: decoration('editorCodeLens.foreground'),
     warn: decoration('editorWarning.foreground'),
-    error: decoration('editorError.foreground'),
+    error: decoration('editorError.foreground', { fontWeight: '600' }),
   };
   const diagnostics = vscode.languages.createDiagnosticCollection('truesize');
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
@@ -90,14 +94,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const levelFor = (bytes: number): Level =>
     bytes >= settings.errorBytes && settings.errorBytes > 0 ? 'error'
-      : bytes >= settings.warnBytes && settings.warnBytes > 0 ? 'warn' : 'normal';
+      : bytes >= settings.warnBytes && settings.warnBytes > 0 ? 'warn'
+        : bytes < settings.warnBytes / 10 ? 'light' : 'normal';
+  const isOverBudget = (l: Level) => l === 'warn' || l === 'error';
 
   const label = (item: Item): string | undefined => {
-    if (item.state.kind === 'type-only') return '0 B · type';
-    if (item.state.kind === 'missing') return 'not installed';
+    if (item.state.kind === 'type-only') return '\u00a0\u00a00 B · type';
+    if (item.state.kind === 'missing') return '\u00a0\u00a0not installed';
+    if (item.state.kind === 'pending') return '\u00a0\u00a0…';
     const size = shownSize(item.state, settings.metric);
     if (!size) return undefined;
-    return `${size.exact ? '✓ ' : ''}${formatBytes(size.bytes)}`;
+    // Estimates get a blank where the ✓ goes, so all the numbers start in the same column.
+    return `${size.exact ? '✓ ' : '\u00a0\u00a0'}${formatBytes(size.bytes)}`;
   };
 
   function render(doc: vscode.TextDocument): void {
@@ -107,20 +115,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const line = doc.positionAt(it.ref.end).line;
       (byLine.get(line) ?? byLine.set(line, []).get(line)!).push(it);
     }
-    const ranges: Record<Level, vscode.DecorationOptions[]> = { normal: [], warn: [], error: [] };
+    const ranges: Record<Level, vscode.DecorationOptions[]> = { light: [], normal: [], warn: [], error: [] };
     const problems: vscode.Diagnostic[] = [];
+    const editors = vscode.window.visibleTextEditors.filter((e) => e.document === doc);
+    const tabSize = Number(editors[0]?.options.tabSize) || 4;
+    const rows: Array<{ line: number; text: string; level: Level; width: number }> = [];
     for (const [line, lineItems] of byLine) {
       const texts = lineItems.map(label).filter(Boolean) as string[];
       if (!texts.length) continue;
       const worst = Math.max(...lineItems.map((i) => shownSize(i.state, settings.metric)?.bytes ?? 0));
-      const level = levelFor(worst);
+      rows.push({ line, text: texts.join('  ·  '), level: levelFor(worst), width: visualWidth(doc.lineAt(line).text, tabSize) });
+    }
+    // Line the labels up in a column, like a table: easier to scan and compare.
+    const pads = alignColumns(rows);
+    for (const { line, text, level } of rows) {
       const end = doc.lineAt(line).range.end;
-      ranges[level].push({ range: new vscode.Range(end, end), renderOptions: { after: { contentText: texts.join('  ·  ') } } });
+      ranges[level].push({ range: new vscode.Range(end, end), renderOptions: { after: { contentText: '\u00a0'.repeat(pads.get(line) ?? 2) + text } } });
+    }
+    for (const [, lineItems] of byLine) {
+      const level = levelFor(Math.max(...lineItems.map((i) => shownSize(i.state, settings.metric)?.bytes ?? 0)));
 
-      if (settings.problems && level !== 'normal') {
+      if (settings.problems && isOverBudget(level)) {
         for (const it of lineItems) {
           const s = shownSize(it.state, settings.metric);
-          if (!s || levelFor(s.bytes) === 'normal') continue;
+          if (!s || !isOverBudget(levelFor(s.bytes))) continue;
           const range = new vscode.Range(doc.positionAt(it.ref.start), doc.positionAt(it.ref.end));
           const d = new vscode.Diagnostic(range,
             `${it.pkg} costs ${formatBytes(s.bytes)} ${METRIC_LABEL[settings.metric]}${s.exact ? ' in your build' : ' (estimate)'}`,
@@ -130,7 +148,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
       }
     }
-    for (const editor of vscode.window.visibleTextEditors.filter((e) => e.document === doc)) {
+    for (const editor of editors) {
       for (const level of Object.keys(ranges) as Level[]) editor.setDecorations(decorations[level], ranges[level]);
     }
     diagnostics.set(doc.uri, problems);
@@ -147,15 +165,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (!prev || s.bytes > prev.bytes) perPkg.set(it.pkg, s);
     }
     if (!settings.enabled || !perPkg.size) { status.hide(); return; }
+    const unit = METRIC_LABEL[settings.metric];
     const total = [...perPkg.values()].reduce((a, s) => a + s.bytes, 0);
     const allExact = [...perPkg.values()].every((s) => s.exact);
+    const level = levelFor(total);
     status.text = `$(package) ${allExact ? '✓ ' : ''}${formatBytes(total)}`;
+    // Far over budget: the status bar item itself turns into a warning, so it is noticed without being noisy.
+    status.backgroundColor = level === 'error' ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+
+    const rows = [...perPkg].sort((x, y) => y[1].bytes - x[1].bytes);
+    const shown = rows.slice(0, 6);
+    const pad = '&nbsp;&nbsp;&nbsp;';
+    let md = `$(package) **Imports in this file**${pad}**${formatBytes(total)}** ${unit}\n\n| | |\n|:--|--:|\n`;
+    for (const [pkg, s] of shown) md += `| ${s.exact ? '$(pass-filled) ' : ''}${pkg}${pad} | ${pad}${formatBytes(s.bytes)} |\n`;
+    if (rows.length > shown.length) md += `| +${rows.length - shown.length} more | |\n`;
     const report = build.reportFor(doc.uri.fsPath);
-    status.tooltip = new vscode.MarkdownString(
-      `**TrueSize** · imports in this file: **${formatBytes(total)}** ${METRIC_LABEL[settings.metric]} across ${perPkg.size} package(s)` +
-      (report ? `\n\nWhole build: **${formatBytes(report.total[settings.metric])}** ${METRIC_LABEL[settings.metric]} · ${formatAge(Date.now() - report.builtAt)}` : '\n\nNo build found yet: numbers are local estimates.') +
-      '\n\nClick to see the heaviest packages.',
-    );
+    md += report
+      ? `\n$(pass-filled) Whole build: **${formatBytes(report.total[settings.metric])}** ${unit} · ${report.files} file(s) · built ${formatAge(Date.now() - report.builtAt)}`
+      : '\nNo build with source maps yet: numbers are local estimates.';
+    md += '\n\n<small>Click for the heaviest packages in your build</small>';
+    const tip = new vscode.MarkdownString(md, true);
+    tip.supportHtml = true;
+    status.tooltip = tip;
     status.show();
   }
 
@@ -173,33 +204,36 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   function hoverText(item: Item): vscode.MarkdownString {
     const md = new vscode.MarkdownString(undefined, true);
     const m = settings.metric;
-    const unit = METRIC_LABEL[m];
-    md.appendMarkdown(`**${item.pkg}**${item.info ? ` \`${item.info.version}\`` : ''}\n\n`);
+    md.appendMarkdown(`$(package) **${item.pkg}**${item.info ? `&nbsp;\`${item.info.version}\`` : ''}&nbsp;&nbsp;[npm](https://www.npmjs.com/package/${item.pkg})\n\n`);
     const st = item.state;
     if (st.kind === 'type-only') { md.appendMarkdown('Type-only import: erased at compile time, costs **0 B**.'); return md; }
     if (st.kind === 'missing') { md.appendMarkdown('Not installed in `node_modules`.'); return md; }
     if (st.kind === 'pending') { md.appendMarkdown('$(loading~spin) Measuring…'); return md; }
     if (st.kind === 'failed') { md.appendMarkdown(`Could not measure: ${st.message}`); return md; }
+    // One compact table: rows = where the number comes from, columns = metric (chosen one in bold).
+    const pad = '&nbsp;&nbsp;&nbsp;';
+    const cols: Metric[] = ['minified', 'gzip', 'brotli'];
+    const cell = (s: { minified: number; gzip: number; brotli: number }, k: Metric) =>
+      pad + (k === m ? `**${formatBytes(s[k])}**` : formatBytes(s[k]));
+    const head = cols.map((k) => pad + (k === m ? `**${METRIC_LABEL[k]}**` : METRIC_LABEL[k]));
+    md.appendMarkdown(`| | ${head.join(' | ')} |\n|:--|--:|--:|--:|\n`);
+    if (st.build) md.appendMarkdown(`| $(pass-filled) In your build${pad} | ${cols.map((k) => cell(st.build!, k)).join(' | ')} |\n`);
+    if (st.estimate) md.appendMarkdown(`| ${st.build ? 'This import alone' : 'Estimate'}${pad} | ${cols.map((k) => cell(st.estimate!, k)).join(' | ')} |\n`);
+
+    const notes: string[] = [];
     if (st.build) {
-      const b = st.build;
-      md.appendMarkdown(`$(pass-filled) **${formatBytes(b[m])}** ${unit} in your build · ${formatBytes(b.minified)} min (exact)`);
-      md.appendMarkdown(`\n\n<small>From source maps · ${b.chunks.length > 1 ? `split across ${b.chunks.length} files · ` : ''}built ${formatAge(Date.now() - b.builtAt)}</small>\n\n`);
+      notes.push(`exact, from source maps, built ${formatAge(Date.now() - st.build.builtAt)}`);
+      if (st.build.chunks.length > 1) notes.push(`split across ${st.build.chunks.length} files`);
     }
-    if (st.estimate) {
-      const e = st.estimate;
-      const others = (['minified', 'gzip', 'brotli'] as Metric[]).filter((k) => k !== m).map((k) => `${formatBytes(e[k])} ${METRIC_LABEL[k]}`);
-      md.appendMarkdown(`${st.build ? 'This import alone' : 'Estimated'}: **${formatBytes(e[m])}** ${unit} · ${others.join(' · ')}`);
-      if (e.platform === 'node') md.appendMarkdown(' · measured for Node');
-      const parts = e.composition.filter((c) => c.bytes > 0);
-      const total = parts.reduce((a, c) => a + c.bytes, 0);
-      if (parts.length > 1 && total > 0) {
-        const top = parts.slice(0, 4).map((c) => `${c.pkg} ${Math.round((c.bytes / total) * 100)}%`).join(' · ');
-        md.appendMarkdown(`\n\n<small>Made of: ${top}</small>`);
-      }
-      md.appendMarkdown('\n\n');
+    if (st.estimate?.platform === 'node') notes.push('estimate measured for Node');
+    const parts = st.estimate?.composition.filter((c) => c.bytes > 0) ?? [];
+    const total = parts.reduce((a, c) => a + c.bytes, 0);
+    if (parts.length > 1 && total > 0) {
+      notes.push(`made of ${parts.slice(0, 3).map((c) => `${c.pkg} ${Math.round((c.bytes / total) * 100)}%`).join(', ')}`);
     }
+    if (notes.length) md.appendMarkdown(`\n<small>${notes.join(' · ')}</small>\n\n`);
     const alt = ALTERNATIVES[item.pkg];
-    if (alt) md.appendMarkdown(`$(lightbulb) Lighter option: ${alt}`);
+    if (alt) md.appendMarkdown(`\n$(lightbulb) Lighter: ${alt}`);
     md.supportHtml = true;
     return md;
   }

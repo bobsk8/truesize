@@ -22,14 +22,14 @@ export async function run(): Promise<void> {
   await vscode.window.showTextDocument(doc);
 
   // In the build: exact number from source maps, plus the per-import estimate.
-  const shaky = await hoverAt(doc, `'shaky'`, (t) => t.includes('in your build') && t.includes('This import alone'));
-  assert.match(shaky, /\*\*shaky\*\* `1\.2\.3`/);
-  assert.match(shaky, /in your build/);
+  const shaky = await hoverAt(doc, `'shaky'`, (t) => t.includes('In your build') && t.includes('This import alone'));
+  assert.match(shaky, /\*\*shaky\*\*&nbsp;`1\.2\.3`/);
+  assert.match(shaky.replace(/&nbsp;/g, ''), /\| \$\(pass-filled\) In your build \| [\d.]+ k?B \| \*\*[\d.]+ k?B\*\* \|/);
   assert.match(shaky, /This import alone/);
 
   // Not in the build: falls back to the estimate.
-  const blob = await hoverAt(doc, `'blob'`, (t) => t.includes('Estimated'));
-  assert.match(blob, /Estimated: \*\*[\d.]+ k?B\*\* gzip · [\d.]+ k?B min · [\d.]+ k?B brotli/);
+  const blob = await hoverAt(doc, `'blob'`, (t) => t.includes('| Estimate'));
+  assert.match(blob.replace(/&nbsp;/g, ''), /\| Estimate \| [\d.]+ k?B \| \*\*[\d.]+ k?B\*\* \| [\d.]+ k?B \|/);
 
   const types = await hoverAt(doc, `'typed'`, (t) => t.includes('Type-only'));
   assert.match(types, /costs \*\*0 B\*\*/);

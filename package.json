@@ -2,6 +2,11 @@
   "name": "truesize",
   "publisher": "bobsk8",
   "displayName": "TrueSize — Import Cost from your real build",
+  "icon": "resources/icon.png",
+  "galleryBanner": {
+    "color": "#1d2030",
+    "theme": "dark"
+  },
   "description": "See what every import really costs, inline. Exact numbers from your own build's source maps, fast local estimates before you build. No network, no CPU spikes.",
   "version": "0.1.0",
   "license": "MIT",
