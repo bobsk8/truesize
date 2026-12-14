@@ -68,7 +68,7 @@
       },
       {
         "command": "truesize.showBuild",
-        "title": "TrueSize: Show heaviest packages in build"
+        "title": "TrueSize: Open Build Explorer"
       },
       {
         "command": "truesize.rescanBuild",

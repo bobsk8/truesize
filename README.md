@@ -14,6 +14,19 @@ And when there is a drop-in lighter package, one Quick Fix swaps it, with the sa
 
 ![Inline sizes and the hover table](resources/hover.jpg)
 
+## Build Explorer
+
+Click the size in the status bar (or run **TrueSize: Open Build Explorer**) for a zoomable map of your real build, byte for byte from its source maps.
+
+![Build Explorer](resources/explorer.jpg)
+
+- **Insights at a glance**: first-load size (what the page downloads before it runs), share of dependencies, heaviest package, duplicated code, lighter options.
+- **Zoom** into any package or folder; switch between **Packages** and emitted **Files** (`loads first` / `on demand`); gzip, brotli or minified.
+- **Duplicates**: packages installed more than once (with their versions) and modules repeated across chunks are hatched.
+- **Click a package** for its version, the files it ships in, a lighter option, and **which of your files import it**: one click opens the line.
+
+![Package details](resources/explorer-package.jpg)
+
 ## Status bar
 
 Total for the open file, the heaviest imports and your whole build at a glance. It turns yellow when the file goes over your budget.

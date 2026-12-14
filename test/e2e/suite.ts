@@ -43,5 +43,11 @@ export async function run(): Promise<void> {
   for (const c of ['truesize.toggle', 'truesize.rescanBuild', 'truesize.clearCache', 'truesize.showBuild']) {
     assert.ok(all.includes(c), `missing command ${c}`);
   }
+
+  // The Build Explorer opens as a webview tab.
+  await vscode.commands.executeCommand('truesize.showBuild');
+  const open = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).some((t) => t.label === 'Build Explorer' && t.input instanceof vscode.TabInputWebview);
+  for (let i = 0; i < 50 && !open(); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(open(), `Build Explorer tab not open: ${vscode.window.tabGroups.all.flatMap((g) => g.tabs).map((t) => t.label).join(', ')}`);
   console.log('[e2e] all checks passed');
 }

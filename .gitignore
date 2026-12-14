@@ -4,3 +4,4 @@ out/
 .vscode-test/
 sandbox/demo/node_modules/
 sandbox/demo/dist/
+.claude/

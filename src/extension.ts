@@ -1,12 +1,11 @@
-import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { ALTERNATIVES } from './core/alternatives';
-import { APP, UNKNOWN } from './core/buildReport';
 import { SizeCache } from './core/cache';
 import { Engine, shownSize, type EngineSettings, type Item, type Metric, type SwapOffer } from './core/engine';
 import { formatAge, formatBytes } from './core/format';
 import { alignColumns, visualWidth } from './core/layout';
 import { BuildWatcher } from './buildWatcher';
+import { ExplorerPanel } from './explorerPanel';
 
 const LANGUAGES = ['javascript', 'javascriptreact', 'typescript', 'typescriptreact', 'vue', 'svelte', 'astro'];
 const METRIC_LABEL: Record<Metric, string> = { gzip: 'gzip', brotli: 'brotli', minified: 'min' };
@@ -205,7 +204,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     md += report
       ? `\n$(pass-filled) Whole build: **${formatBytes(report.total[settings.metric])}** ${unit} · ${report.files} file(s) · built ${formatAge(Date.now() - report.builtAt)}`
       : '\nNo build with source maps yet: numbers are local estimates.';
-    md += '\n\n<small>Click for the heaviest packages in your build</small>';
+    md += '\n\n<small>Click to open the Build Explorer</small>';
     const tip = new vscode.MarkdownString(md, true);
     tip.supportHtml = true;
     status.tooltip = tip;
@@ -316,31 +315,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       engine.clearCaches();
       refreshVisible();
     }),
-    vscode.commands.registerCommand('truesize.showBuild', async () => {
-      const reports = build.allReports();
-      if (!reports.length) {
-        const pick = await vscode.window.showInformationMessage(
-          'TrueSize shows exact sizes once your build has source maps (e.g. Vite `build.sourcemap: true`, webpack `devtool: "source-map"`). Until then, inline numbers are local estimates.',
-          'Open settings');
-        if (pick) void vscode.commands.executeCommand('workbench.action.openSettings', 'truesize.build');
-        return;
-      }
-      const m = settings.metric;
-      const rows = reports.flatMap((r) => [...r.packages].map(([pkg, p]) => ({ r, pkg, p })))
-        .filter((x) => x.pkg !== UNKNOWN)
-        .sort((a, b) => b.p[m] - a.p[m]);
-      const total = reports.reduce((a, r) => a + r.total[m], 0);
-      const pick = await vscode.window.showQuickPick(rows.map((x) => ({
-        label: x.pkg === APP ? '$(code) your code' : `$(package) ${x.pkg}`,
-        description: `${formatBytes(x.p[m])} ${METRIC_LABEL[m]} · ${Math.round((x.p[m] / total) * 100)}%`,
-        detail: `${formatBytes(x.p.minified)} min${x.p.chunks.length > 1 ? ` · in ${x.p.chunks.length} files` : ''}${reports.length > 1 ? ` · ${path.basename(x.r.root)}` : ''}`,
-        row: x,
-      })), { title: `Build: ${formatBytes(total)} ${METRIC_LABEL[m]} · heaviest first`, matchOnDetail: true });
-      if (pick && pick.row.pkg !== APP) {
-        const uri = vscode.Uri.file(path.join(pick.row.r.root, 'node_modules', pick.row.pkg, 'package.json'));
-        void vscode.window.showTextDocument(uri).then(undefined, () => undefined);
-      }
-    }),
+    vscode.commands.registerCommand('truesize.showBuild', () => ExplorerPanel.show(context.extensionUri, build, engine.resolver)),
   ];
 
   // ---------- events ----------
