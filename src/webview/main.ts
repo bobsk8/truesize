@@ -1,5 +1,6 @@
 import './style.css';
 import { squarify, type Rect } from './treemap';
+import { geometry, partition, polar, project, type Arc, type View as RingView } from './sunburst';
 import type { ExplorerData, Insight, PackageSummary, Sizes3, XNode } from '../core/explorer';
 
 /* Build Explorer webview: a zoomable treemap of the real build, with details and insights. */
@@ -7,7 +8,8 @@ import type { ExplorerData, Insight, PackageSummary, Sizes3, XNode } from '../co
 type Metric = keyof Sizes3;
 type View = 'byPackage' | 'byChunk';
 interface Importer { rel: string; file: string; line: number }
-interface Drawn { node: XNode; rect: Rect; depth: number; group: boolean; hue: number }
+interface Drawn { node: XNode; rect: Rect; depth: number; group: boolean; hue: number; center?: boolean }
+type Chart = 'map' | 'rings';
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): any; setState(s: unknown): void };
 const vscode = acquireVsCodeApi();
@@ -22,6 +24,7 @@ const saved = vscode.getState() ?? {};
 let data: ExplorerData | undefined;
 let metric: Metric = saved.metric ?? 'gzip';
 let view: View = saved.view ?? 'byPackage';
+let chart: Chart = saved.chart ?? 'map';
 let focus: XNode | undefined;
 let selected: XNode | undefined;
 let hovered: XNode | undefined;
@@ -46,6 +49,7 @@ document.body.innerHTML = `
     <div class="total"><span id="total">–</span><span class="unit" id="unit"></span></div>
     <div class="controls">
       <div class="seg" id="metric"></div>
+      <div class="seg" id="chart"></div>
       <div class="seg" id="view"></div>
       <label class="search"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input id="q" placeholder="Find a package or file" spellcheck="false"/></label>
       <button class="icon" id="rescan" title="Rescan build output"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg></button>
@@ -179,6 +183,10 @@ function subtreeMatches(n: XNode): boolean {
   return matches(n) || (n.children ?? []).some(subtreeMatches);
 }
 
+function repaint(): void {
+  if (chart === 'rings') paintRings(); else paint(ctx, drawn);
+}
+
 function paint(c: CanvasRenderingContext2D, items: Drawn[]): void {
   c.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
   c.clearRect(0, 0, size.w, size.h);
@@ -246,8 +254,153 @@ function label(c: CanvasRenderingContext2D, text: string, x: number, y: number, 
 
 function draw(): void {
   if (!focus) return;
-  drawn = layout(focus);
-  paint(ctx, drawn);
+  if (chart === 'map') drawn = layout(focus);
+  repaint();
+}
+
+// ---------- rings (sunburst) ----------
+
+const RINGS = 4;
+let arcs = new Map<XNode, Arc<XNode>>();
+let ringView: RingView = { x0: 0, x1: 1, depth: 0 };
+let ringAnim = 0;
+
+function relayoutRings(): void {
+  if (!data) return;
+  arcs = partition(data[view], (n) => n.children, weight);
+  const a = focus && arcs.get(focus);
+  if (a) ringView = { x0: a.x0, x1: a.x1, depth: a.depth };
+}
+
+/** Ancestors of the hovered node light up, so you can read the path at a glance. */
+function onHoverPath(n: XNode): boolean {
+  if (!hovered) return true;
+  return n === hovered || isAncestor(n, hovered) || isAncestor(hovered, n);
+}
+
+function paintRings(): void {
+  if (!focus || !data) return;
+  const c = ctx;
+  c.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
+  c.clearRect(0, 0, size.w, size.h);
+  const g = geometry(size.w, size.h, RINGS);
+  const font = getComputedStyle(document.body).fontFamily;
+  const bg = getComputedStyle(document.body).getPropertyValue('--vscode-editor-background') || '#1e1e1e';
+  const focusBorder = getComputedStyle(document.body).getPropertyValue('--vscode-focusBorder') || '#007fd4';
+  let i = 0;
+  for (const a of arcs.values()) {
+    const p = project(a, ringView, g);
+    if (!p || p.a1 - p.a0 < 0.003) continue;
+    const n = a.node;
+    const level = a.depth - ringView.depth;
+    const d: Drawn = { node: n, rect: { x: 0, y: 0, w: 0, h: 0 }, depth: Math.max(0, Math.round(level) - 1), group: false, hue: topHue(n) };
+    const dim = (query && !subtreeMatches(n)) || !onHoverPath(n);
+    c.globalAlpha = dim ? 0.22 : 1;
+    c.beginPath();
+    c.arc(g.cx, g.cy, p.r1, p.a0 - Math.PI / 2, p.a1 - Math.PI / 2);
+    c.arc(g.cx, g.cy, p.r0, p.a1 - Math.PI / 2, p.a0 - Math.PI / 2, true);
+    c.closePath();
+    c.fillStyle = n.kind === 'other' ? (dark() ? 'hsl(220 6% 30%)' : 'hsl(220 8% 80%)')
+      : dark() ? `hsl(${d.hue} 40% ${44 - level * 5 + (i++ % 3) * 2}%)` : `hsl(${d.hue} 55% ${58 + level * 6 - (i++ % 3) * 2}%)`;
+    c.fill();
+    if (n.dup) { c.fillStyle = hatchPattern() ?? 'transparent'; c.fill(); }
+    if (n === hovered) { c.fillStyle = dark() ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)'; c.fill(); }
+    c.lineWidth = 1.25;
+    c.strokeStyle = bg;
+    c.stroke();
+    if (n === selected) { c.lineWidth = 2; c.strokeStyle = focusBorder; c.stroke(); }
+
+    // Labels run along the radius; flipped on the left half so they never read upside down.
+    const mid = (p.a0 + p.a1) / 2;
+    const rMid = (p.r0 + p.r1) / 2;
+    if ((p.a1 - p.a0) * rMid > 13 && p.r1 - p.r0 > 34) {
+      c.save();
+      c.translate(g.cx, g.cy);
+      const left = mid > Math.PI;
+      c.rotate(mid - Math.PI / 2 + (left ? Math.PI : 0));
+      c.fillStyle = dark() ? `hsl(${d.hue} 60% 94%)` : `hsl(${d.hue} 60% 14%)`;
+      c.font = `${level <= 1 ? '600 ' : ''}11px ${font}`;
+      c.textBaseline = 'middle';
+      c.textAlign = left ? 'right' : 'left';
+      const max = p.r1 - p.r0 - 10;
+      const x = left ? -(p.r0 + 5) : p.r0 + 5;
+      label(c, nameOf(n), x, 0, max);
+      c.restore();
+    }
+  }
+  c.globalAlpha = 1;
+
+  // Center: where you are, and how big it is.
+  c.beginPath();
+  c.arc(g.cx, g.cy, g.r0 - 3, 0, Math.PI * 2);
+  c.fillStyle = dark() ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)';
+  c.fill();
+  if (hovered === focus) { c.lineWidth = 1.5; c.strokeStyle = focusBorder; c.stroke(); }
+  const shown = hovered && hovered !== focus ? hovered : focus;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillStyle = getComputedStyle(document.body).getPropertyValue('--vscode-foreground') || '#ccc';
+  const big = Math.max(14, Math.min(26, g.r0 / 3.2));
+  c.font = `600 ${big}px ${font}`;
+  c.fillText(fmt(weight(shown)), g.cx, g.cy);
+  c.font = `11px ${font}`;
+  c.globalAlpha = 0.75;
+  const title = shown.kind === 'root' ? (view === 'byChunk' ? 'All files' : 'Whole build') : nameOf(shown);
+  label2(c, title, g.cx, g.cy - big * 0.95, g.r0 * 1.7);
+  c.fillText(`${pct(weight(shown), data.total[metric])} of build`, g.cx, g.cy + big * 0.95);
+  if (parents.get(focus) && shown === focus) {
+    c.globalAlpha = 0.5;
+    c.fillText('click to go up', g.cx, g.cy + big * 0.95 + 15);
+  }
+  c.globalAlpha = 1;
+  c.textAlign = 'left';
+}
+
+/** Centered label, truncated to fit. */
+function label2(c: CanvasRenderingContext2D, text: string, cx: number, y: number, max: number): void {
+  c.save();
+  c.textAlign = 'left';
+  const w = Math.min(max, c.measureText(text).width);
+  label(c, text, cx - w / 2, y, max);
+  c.restore();
+}
+
+function hitRings(x: number, y: number): Drawn | undefined {
+  if (!focus) return undefined;
+  const g = geometry(size.w, size.h, RINGS);
+  const { angle, r } = polar(x, y, g);
+  const blank = { x: 0, y: 0, w: 0, h: 0 };
+  if (r < g.r0) return { node: focus, rect: blank, depth: 0, group: true, hue: 0, center: true };
+  for (const a of arcs.values()) {
+    const p = project(a, ringView, g);
+    if (p && r >= p.r0 && r < p.r1 && angle >= p.a0 && angle < p.a1) {
+      return { node: a.node, rect: blank, depth: a.depth, group: !!a.node.children?.length, hue: 0 };
+    }
+  }
+  return undefined;
+}
+
+/** Tween the view window to a node: its slice opens up into the full circle (or closes back). */
+function zoomRings(node: XNode): void {
+  const target = arcs.get(node);
+  focus = node;
+  afterFocus(false);
+  if (!target) { repaint(); return; }
+  const from = { ...ringView };
+  const to: RingView = { x0: target.x0, x1: target.x1, depth: target.depth };
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { ringView = to; repaint(); return; }
+  const id = ++ringAnim;
+  const t0 = performance.now();
+  const dur = 480;
+  const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  const frame = (now: number) => {
+    if (id !== ringAnim) return;
+    const t = ease(Math.min(1, (now - t0) / dur));
+    ringView = { x0: from.x0 + (to.x0 - from.x0) * t, x1: from.x1 + (to.x1 - from.x1) * t, depth: from.depth + (to.depth - from.depth) * t };
+    paintRings();
+    if (t < 1) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
 }
 
 // ---------- zoom animation ----------
@@ -263,6 +416,7 @@ function snapshot(): HTMLCanvasElement {
 
 /** Dive into (or back out of) a node: the old view grows from / shrinks into the node's box. */
 function zoomTo(node: XNode): void {
+  if (chart === 'rings') { zoomRings(node); return; }
   if (!focus || node === focus || animating) { focus = node; afterFocus(); return; }
   const goingIn = isAncestor(focus, node);
   const before = snapshot();
@@ -273,7 +427,7 @@ function zoomTo(node: XNode): void {
   const toBox = goingIn ? undefined : drawn.find((d) => d.node === prevFocus || isAncestor(d.node, prevFocus))?.rect;
   const after = snapshot();
   const box = fromBox ?? toBox;
-  if (!box || matchMedia('(prefers-reduced-motion: reduce)').matches) { paint(ctx, drawn); return; }
+  if (!box || matchMedia('(prefers-reduced-motion: reduce)').matches) { repaint(); return; }
 
   animating = true;
   const t0 = performance.now();
@@ -303,7 +457,7 @@ function zoomTo(node: XNode): void {
     }
     ctx.globalAlpha = 1;
     if (t < 1) requestAnimationFrame(frame);
-    else { animating = false; paint(ctx, drawn); }
+    else { animating = false; repaint(); }
   };
   requestAnimationFrame(frame);
 }
@@ -315,8 +469,8 @@ function isAncestor(a: XNode, b: XNode): boolean {
 
 function afterFocus(paintNow = true): void {
   if (!selected || !(selected === focus || isAncestor(focus!, selected))) selected = focus;
-  drawn = layout(focus!);
-  if (paintNow) paint(ctx, drawn);
+  if (chart === 'map') drawn = layout(focus!);
+  if (paintNow) repaint();
   renderCrumbs();
   renderSide();
   persist();
@@ -366,7 +520,6 @@ function renderSide(): void {
         `<li><span class="name" title="${esc(c.dir)}">${c.version ? `v${esc(c.version)}` : 'unknown version'} <em>${esc(c.dir)}</em></span><span class="num">${fmt(c.size[metric])}</span></li>`).join('')}</ul>
         <p class="hint">Align the versions (or dedupe your lockfile) to ship it once.</p>`;
     }
-    if (pkg.alternative) html += `<div class="tipbox"><b>Lighter option</b>${esc(pkg.alternative.replace(/`/g, ''))}</div>`;
     if (pkg.chunks.length) {
       html += `<h3>In ${pkg.chunks.length} file${pkg.chunks.length > 1 ? 's' : ''}</h3><ul class="list">${pkg.chunks.map((c) => {
         const chunk = data!.byChunk.children?.find((k) => k.name === c);
@@ -379,11 +532,23 @@ function renderSide(): void {
       html += `<p class="hint">Looking through your source…</p>`;
       if (imp === undefined) { importers.set(pkg.name, 'loading'); vscode.postMessage({ type: 'importers', pkg: pkg.name }); }
     } else if (!imp.length) {
-      html += `<p class="hint">No direct import in your source: it comes in through another package.</p>`;
+      html += `<p class="hint">No direct import in your source${pkg.requiredBy.length ? '' : ': it comes in through another package'}.</p>`;
     } else {
       html += `<ul class="list links">${imp.slice(0, 30).map((i) =>
         `<li data-open="${esc(i.file)}" data-line="${i.line}"><span class="name">${esc(i.rel)}</span><span class="num">:${i.line + 1}</span></li>`).join('')}</ul>`;
       if (imp.length > 30) html += `<p class="hint">and ${imp.length - 30} more</p>`;
+    }
+    // Why it is here, beyond your own imports: the packages in the build that pull it in. Click to follow the chain.
+    if (pkg.requiredBy.length) {
+      html += `<h3>Pulled in by</h3><ul class="list links">${pkg.requiredBy.map((r) => {
+        const p = data?.packages.find((x) => x.name === r);
+        return `<li data-select="p/${esc(r)}"><span class="name">${esc(r)}</span><span class="num">${p ? fmt(p.size[metric]) : ''}</span></li>`;
+      }).join('')}</ul>`;
+    }
+    const pulls = (data?.packages ?? []).filter((p) => p.requiredBy.includes(pkg.name));
+    if (pulls.length) {
+      html += `<h3>Brings in</h3><ul class="list links">${pulls.map((p) =>
+        `<li data-select="p/${esc(p.name)}"><span class="name">${esc(p.name)}</span><span class="num">${fmt(p.size[metric])}</span></li>`).join('')}</ul>`;
     }
   }
 
@@ -404,6 +569,8 @@ function renderHeader(): void {
   $('#unit').textContent = METRIC_LABEL[metric];
   $('#sub').textContent = `${data.files} file${data.files === 1 ? '' : 's'} · built ${ago(Date.now() - data.builtAt)}${data.firstLoad ? ` · first load ${fmt(data.firstLoad[metric])}` : ''}`;
   $('#metric').innerHTML = METRICS.map((m) => `<button data-metric="${m}" class="${m === metric ? 'on' : ''}">${METRIC_LABEL[m]}</button>`).join('');
+  $('#chart').innerHTML = (['map', 'rings'] as Chart[]).map((k) =>
+    `<button data-chart="${k}" class="${k === chart ? 'on' : ''}" title="${k === 'map' ? 'Boxes: compare sizes' : 'Rings: follow the hierarchy'}">${k === 'map' ? 'Map' : 'Rings'}</button>`).join('');
   $('#view').innerHTML = (['byPackage', 'byChunk'] as View[]).map((v) =>
     `<button data-view="${v}" class="${v === view ? 'on' : ''}">${v === 'byPackage' ? 'Packages' : 'Files'}</button>`).join('');
 }
@@ -445,18 +612,20 @@ function load(): void {
   focus = (saved.focus && byId.get(saved.focus)) || (focus && byId.get(focus.id)) || root;
   selected = (selected && byId.get(selected.id)) || focus;
   saved.focus = undefined;
+  relayoutRings();
   renderHeader();
   renderInsights();
   afterFocus();
 }
 
 function persist(): void {
-  vscode.setState({ metric, view, focus: focus?.id });
+  vscode.setState({ metric, view, chart, focus: focus?.id });
 }
 
 // ---------- events ----------
 
 function hit(x: number, y: number): Drawn | undefined {
+  if (chart === 'rings') return hitRings(x, y);
   for (let i = drawn.length - 1; i >= 0; i--) {
     const r = drawn[i].rect;
     if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return drawn[i];
@@ -466,7 +635,7 @@ function hit(x: number, y: number): Drawn | undefined {
 
 canvas.addEventListener('mousemove', (e) => {
   const d = hit(e.offsetX, e.offsetY);
-  if (d?.node !== hovered) { hovered = d?.node; if (!animating) paint(ctx, drawn); }
+  if (d?.node !== hovered) { hovered = d?.node; if (!animating) repaint(); }
   if (!d || !data) { tip.classList.remove('show'); return; }
   const n = d.node;
   const parent = parents.get(n);
@@ -475,7 +644,7 @@ canvas.addEventListener('mousemove', (e) => {
     <div class="t-size"><b>${fmt(weight(n))}</b> ${METRIC_LABEL[metric]} · ${pct(weight(n), data.total[metric])} of build${parent && parent.kind !== 'root' ? ` · ${pct(weight(n), weight(parent))} of ${esc(parent.name)}` : ''}</div>
     ${n.pkg && n.pkg !== APP && n.kind !== 'package' ? `<div class="t-sub">${esc(n.pkg)}</div>` : ''}
     ${n.dup ? '<div class="t-warn">Shipped more than once</div>' : ''}
-    ${d.group || n.children?.length ? '<div class="t-sub">Click to zoom in</div>' : n.file ? '<div class="t-sub">Double-click to open</div>' : ''}`;
+    ${d.center ? (parents.get(n) ? '<div class="t-sub">Click to go up</div>' : '') : d.group || n.children?.length ? '<div class="t-sub">Click to zoom in</div>' : n.file ? '<div class="t-sub">Double-click to open</div>' : ''}`;
   tip.classList.add('show');
   const pad = 14;
   const tw = tip.offsetWidth;
@@ -483,15 +652,22 @@ canvas.addEventListener('mousemove', (e) => {
   tip.style.left = `${Math.min(e.offsetX + pad, size.w - tw - 4)}px`;
   tip.style.top = `${e.offsetY + pad + th > size.h ? e.offsetY - th - pad : e.offsetY + pad}px`;
 });
-canvas.addEventListener('mouseleave', () => { hovered = undefined; tip.classList.remove('show'); paint(ctx, drawn); });
+canvas.addEventListener('mouseleave', () => { hovered = undefined; tip.classList.remove('show'); repaint(); });
 canvas.addEventListener('click', (e) => {
   const d = hit(e.offsetX, e.offsetY);
   if (!d) return;
+  if (chart === 'rings') {
+    // Center goes up; any slice with something inside becomes the new center.
+    if (d.center) zoomOut();
+    else if (d.node.children?.length) { selected = d.node; zoomTo(d.node); }
+    else { selected = d.node; renderSide(); repaint(); }
+    return;
+  }
   // Zoom into the top-level box under the cursor, one level at a time.
   let target: XNode = d.node;
   while (parents.get(target) && parents.get(target) !== focus) target = parents.get(target)!;
   if (target.children?.length) { selected = target; zoomTo(target); }
-  else { selected = d.node; renderSide(); paint(ctx, drawn); }
+  else { selected = d.node; renderSide(); repaint(); }
 });
 canvas.addEventListener('dblclick', (e) => {
   const d = hit(e.offsetX, e.offsetY);
@@ -512,9 +688,10 @@ window.addEventListener('keydown', (e) => {
 canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); zoomOut(); });
 
 document.addEventListener('click', (e) => {
-  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-metric],[data-view],[data-crumb],[data-insight],[data-open],[data-select],#rescan');
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-metric],[data-chart],[data-view],[data-crumb],[data-insight],[data-open],[data-select],#rescan');
   if (!el) return;
-  if (el.dataset.metric) { metric = el.dataset.metric as Metric; renderHeader(); afterFocus(); }
+  if (el.dataset.metric) { metric = el.dataset.metric as Metric; relayoutRings(); renderHeader(); afterFocus(); }
+  else if (el.dataset.chart) { chart = el.dataset.chart as Chart; relayoutRings(); renderHeader(); afterFocus(); }
   else if (el.dataset.view) { view = el.dataset.view as View; focus = undefined; selected = undefined; load(); }
   else if (el.dataset.crumb) { const n = byId.get(el.dataset.crumb); if (n) { selected = n; zoomTo(n); } }
   else if (el.dataset.insight && data) {
@@ -524,14 +701,15 @@ document.addEventListener('click', (e) => {
     if (n) { selected = n; zoomTo(n.children?.length ? n : parents.get(n)!); }
   } else if (el.dataset.open) vscode.postMessage({ type: 'open', file: el.dataset.open, line: el.dataset.line ? Number(el.dataset.line) : undefined });
   else if (el.dataset.select) {
+    if (!byId.has(el.dataset.select) && el.dataset.select.startsWith('p/') && view !== 'byPackage') { view = 'byPackage'; focus = undefined; load(); }
     const n = byId.get(el.dataset.select);
-    if (n) { selected = n; if (n.children?.length) zoomTo(n); else { renderSide(); paint(ctx, drawn); } }
+    if (n) { selected = n; if (n.children?.length) zoomTo(n); else { renderSide(); repaint(); } }
   } else if (el.id === 'rescan') vscode.postMessage({ type: 'rescan' });
 });
 
 $<HTMLInputElement>('#q').addEventListener('input', (e) => {
   query = (e.target as HTMLInputElement).value.trim();
-  paint(ctx, drawn);
+  repaint();
 });
 
 window.addEventListener('message', (e) => {

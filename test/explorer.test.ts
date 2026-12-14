@@ -8,7 +8,7 @@ import { CJS_PKG, ESM_PKG, makeProject } from './helpers';
 
 /** A second, older copy of `shaky`, installed under another package. */
 const NESTED_COPY = {
-  'node_modules/wrapper/package.json': JSON.stringify({ name: 'wrapper', version: '1.0.0', type: 'module', main: 'index.js', sideEffects: false }),
+  'node_modules/wrapper/package.json': JSON.stringify({ name: 'wrapper', version: '1.0.0', type: 'module', main: 'index.js', sideEffects: false, dependencies: { shaky: '^0.9.0', 'not-bundled': '1' } }),
   'node_modules/wrapper/index.js': `import { big } from 'shaky'; export const wrap = () => big();`,
   'node_modules/wrapper/node_modules/shaky/package.json': JSON.stringify({ name: 'shaky', version: '0.9.0', type: 'module', main: 'index.js', sideEffects: false }),
   'node_modules/wrapper/node_modules/shaky/index.js': `export function big() { return ${JSON.stringify('z'.repeat(2500))}; }`,
@@ -56,6 +56,9 @@ describe('buildExplorer', () => {
     ]);
     const summary = data.packages.find((p) => p.name === 'shaky')!;
     expect(summary.copies).toHaveLength(2);
+    // Why it ships: wrapper declares it (only bundled packages count).
+    expect(summary.requiredBy).toEqual(['wrapper']);
+    expect(data.packages.find((p) => p.name === 'wrapper')!.requiredBy).toEqual([]);
     expect(summary.chunks).toEqual(['dist/a.js', 'dist/b.js']);
     expect(data.packages.find((p) => p.name === 'blob')!.version).toBe('2.0.0');
 

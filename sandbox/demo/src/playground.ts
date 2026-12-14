@@ -1,4 +1,4 @@
-// ✓ = already in your build (exact) · +X = what this import adds to it. Ctrl+. on lodash: lighter swap.
+// ✓ = already in your build (exact) · +X = what this import adds to it.
 import { debounce } from 'lodash';
 import { debounce as d2 } from 'lodash-es';
 import dayjs from 'dayjs';

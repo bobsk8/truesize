@@ -5,7 +5,6 @@ import { PackageResolver, type PackageInfo } from './resolve';
 import { scanImports, type ImportRef } from './scanImports';
 import { parseBareSpecifier } from './specifier';
 import type { BuildReport, PackageInBuild } from './buildReport';
-import { swapFor } from './swaps';
 
 export type Metric = keyof Sizes;
 
@@ -35,17 +34,6 @@ export type ItemState =
 
 export interface BuildFact extends PackageInBuild {
   builtAt: number;
-}
-
-/** A measured, mechanical replacement for an import. */
-export interface SwapOffer {
-  to: string;
-  /** Offsets of the text to replace, and its replacement. */
-  start: number;
-  end: number;
-  statement: string;
-  before: Measurement;
-  after: Measurement;
 }
 
 export interface Item {
@@ -87,41 +75,7 @@ export class Engine {
       if (!info) { items.push({ ref, pkg: bare.pkg, state: { kind: 'missing' } }); return; }
       items.push({ ref, pkg: bare.pkg, info, state: this.stateFor(ref, info, dir, report, s) });
     }));
-    items.sort((a, b) => a.ref.start - b.ref.start);
-    // Measure lighter replacements in the background, so hovers and quick fixes are instant.
-    for (const it of items) void this.swap(file, text, it, s, false);
-    return items;
-  }
-
-  /**
-   * The measured lighter replacement for an import, if there is one and it is
-   * really lighter. With wait=false it only answers from cache (and starts the
-   * measurement), so it is safe to call while rendering.
-   */
-  async swap(file: string, text: string, item: Item, s: EngineSettings, wait = true): Promise<SwapOffer | undefined> {
-    if (item.state.kind !== 'sized' || !item.state.estimate) return undefined;
-    const before = item.state.estimate;
-    const statement = text.slice(item.ref.start, item.ref.end);
-    const found = swapFor(item.ref, statement);
-    if (!found) return undefined;
-    const dir = path.dirname(file);
-    const info = await this.resolver.resolve(dir, found.swap.to);
-    if (!info) return undefined; // only offer what is installed, so the saving is measured, not guessed
-    const req = { ref: found.ref, pkg: info.name, version: info.version, resolveDir: dir, externals: info.peers, platform: s.platform };
-    const key = cacheKey(req);
-    let after = this.cache.get(key);
-    if (!after && !this.failures.has(key)) {
-      const pending = this.estimator.estimate(req, key).then((r) => {
-        if (r.ok) { this.cache.set(key, r.m); this.onMeasured(); return r.m; }
-        this.failures.set(key, r.message);
-        return undefined;
-      });
-      if (wait) after = await pending;
-    }
-    if (!after) return undefined;
-    const saved = before[s.metric] - after[s.metric];
-    if (saved < 200 || saved < before[s.metric] * 0.1) return undefined;
-    return { to: info.name, start: item.ref.start, end: item.ref.end, statement: found.statement, before, after };
+    return items.sort((a, b) => a.ref.start - b.ref.start);
   }
 
   private stateFor(ref: ImportRef, info: PackageInfo, dir: string, report: BuildReport | undefined, s: EngineSettings): ItemState {

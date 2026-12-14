@@ -188,8 +188,6 @@ canvas { display: block; cursor: pointer; }
 .badge.warn { color: var(--warn); border: 1px solid var(--warn); }
 .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-left: 4px; vertical-align: middle; }
 .dot.warn { background: var(--warn); }
-.tipbox { margin-top: 14px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); font-size: 12px; display: grid; gap: 2px; }
-.tipbox b { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--good); }
 button.primary {
   margin-top: 4px;
   border: 0;

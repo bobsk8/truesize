@@ -8,10 +8,6 @@ import { createRoot } from 'react-dom/client';    +66 kB          // new: what i
 import type { User } from './types';              0 B · type
 ```
 
-And when there is a drop-in lighter package, one Quick Fix swaps it, with the saving **measured**, not guessed:
-
-![Quick Fix: use lodash-es instead, measured saving](resources/quickfix.jpg)
-
 ![Inline sizes and the hover table](resources/hover.jpg)
 
 ## Build Explorer
@@ -20,10 +16,12 @@ Click the size in the status bar (or run **TrueSize: Open Build Explorer**) for 
 
 ![Build Explorer](resources/explorer.jpg)
 
-- **Insights at a glance**: first-load size (what the page downloads before it runs), share of dependencies, heaviest package, duplicated code, lighter options.
+- **Insights at a glance**: first-load size (what the page downloads before it runs), share of dependencies, heaviest package, duplicated code.
 - **Zoom** into any package or folder; switch between **Packages** and emitted **Files** (`loads first` / `on demand`); gzip, brotli or minified.
 - **Duplicates**: packages installed more than once (with their versions) and modules repeated across chunks are hatched.
-- **Click a package** for its version, the files it ships in, a lighter option, and **which of your files import it**: one click opens the line.
+- **Two ways to look**: **Map** (boxes, to compare sizes) or **Rings** (a zoomable sunburst, to follow the hierarchy). Hover a slice to light up its path; click to make it the center; click the center to go up.
+- **Why is it here?** Each package shows the files of yours that import it, the packages in the build that pull it in, and what it brings in. Click to follow the chain.
+- **Click a package** for its version, the files it ships in, and **which of your files import it**: one click opens the line.
 
 ![Package details](resources/explorer-package.jpg)
 
@@ -42,8 +40,11 @@ Total for the open file, the heaviest imports and your whole build at a glance. 
 | CPU | known to pin the CPU | measured in the background, at most 2 at a time, with timeouts and a persistent cache |
 | Network | none | none: nothing leaves your machine, so private packages work too |
 | What a new import really costs | the package's full size, every time | **what it adds to your build**: +0 B when you already ship it |
-| Lighter alternative | none | **one-click Quick Fix** with the saving measured on your machine |
 | Type-only imports | measured as if they were code | shown as **0 B** |
+
+## Facts, not advice
+
+TrueSize measures; it never recommends packages. Which dependency to use is your call: a lighter package is only better if it is also correct, maintained and safe for your app, and only you can judge that.
 
 ## How it works
 
@@ -62,8 +63,7 @@ TrueSize watches the output folders and updates as soon as a build finishes. It 
 ## What you get
 
 - **Inline size** for every import, `require` and dynamic `import()`: `✓` with the exact figure when it is in your build, and `+X` for what the import adds to it. Colors follow what it adds: already-shipped imports stay quiet, new heavy ones turn yellow or red.
-- **Quick Fix** (`Ctrl+.`) for drop-in lighter packages (`lodash` → `lodash-es`, `classnames` → `clsx`, `deep-equal` → `dequal`), offered only when the replacement is installed and measured lighter.
-- **Hover** with the exact build figure, this import's own cost (min / gzip / brotli), what the package is made of, and a lighter option for well-known heavy packages.
+- **Hover** with the exact build figure, this import's own cost (min / gzip / brotli), and what the package is made of.
 - **Status bar** with the total for the current file. Click it for the heaviest packages in your build.
 - **Problems panel** (optional) for imports over budget.
 

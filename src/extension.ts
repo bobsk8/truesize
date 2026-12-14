@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
-import { ALTERNATIVES } from './core/alternatives';
 import { SizeCache } from './core/cache';
-import { Engine, shownSize, type EngineSettings, type Item, type Metric, type SwapOffer } from './core/engine';
+import { Engine, shownSize, type EngineSettings, type Item, type Metric } from './core/engine';
 import { formatAge, formatBytes } from './core/format';
 import { alignColumns, visualWidth } from './core/layout';
 import { BuildWatcher } from './buildWatcher';
@@ -214,11 +213,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // ---------- hover ----------
 
   const hover = vscode.languages.registerHoverProvider(LANGUAGES.map((language) => ({ language, scheme: 'file' })), {
-    async provideHover(doc, pos) {
+    provideHover(doc, pos) {
       const item = itemAt(doc, doc.offsetAt(pos));
       if (!item) return undefined;
-      const offer = await engine.swap(doc.uri.fsPath, doc.getText(), item, settings, false);
-      return new vscode.Hover(hoverText(item, offer), new vscode.Range(doc.positionAt(item.ref.start), doc.positionAt(item.ref.end)));
+      return new vscode.Hover(hoverText(item), new vscode.Range(doc.positionAt(item.ref.start), doc.positionAt(item.ref.end)));
     },
   });
 
@@ -226,7 +224,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return (itemsByDoc.get(doc.uri.toString()) ?? []).find((i) => offset >= i.ref.start && offset <= i.ref.end);
   }
 
-  function hoverText(item: Item, offer?: SwapOffer): vscode.MarkdownString {
+  function hoverText(item: Item): vscode.MarkdownString {
     const md = new vscode.MarkdownString(undefined, true);
     const m = settings.metric;
     md.appendMarkdown(`$(package) **${item.pkg}**${item.info ? `&nbsp;\`${item.info.version}\`` : ''}&nbsp;&nbsp;[npm](https://www.npmjs.com/package/${item.pkg})\n\n`);
@@ -263,41 +261,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       notes.push(`made of ${parts.slice(0, 3).map((c) => `${c.pkg} ${Math.round((c.bytes / total) * 100)}%`).join(', ')}`);
     }
     if (notes.length) md.appendMarkdown(`\n<small>${notes.join(' · ')}</small>\n\n`);
-    if (offer) {
-      const saved = offer.before[m] - offer.after[m];
-      md.appendMarkdown(`\n$(lightbulb) Use **${offer.to}**: ${formatBytes(offer.after[m])} instead of ${formatBytes(offer.before[m])}, **−${formatBytes(saved)}** ${METRIC_LABEL[m]}. Quick Fix: \`Ctrl+.\``);
-    } else {
-      const alt = ALTERNATIVES[item.pkg];
-      if (alt) md.appendMarkdown(`\n$(lightbulb) Lighter: ${alt}`);
-    }
     md.supportHtml = true;
     return md;
   }
-
-  // ---------- quick fix ----------
-
-  const quickFix = vscode.languages.registerCodeActionsProvider(
-    LANGUAGES.map((language) => ({ language, scheme: 'file' })),
-    {
-      async provideCodeActions(doc, range) {
-        const item = itemAt(doc, doc.offsetAt(range.start)) ?? itemAt(doc, doc.offsetAt(range.end));
-        if (!item) return [];
-        const offer = await engine.swap(doc.uri.fsPath, doc.getText(), item, settings);
-        if (!offer) return [];
-        const m = settings.metric;
-        const saved = offer.before[m] - offer.after[m];
-        const action = new vscode.CodeAction(
-          `Use ${offer.to} instead (−${formatBytes(saved)} ${METRIC_LABEL[m]}, measured)`,
-          vscode.CodeActionKind.QuickFix,
-        );
-        action.isPreferred = true;
-        action.edit = new vscode.WorkspaceEdit();
-        action.edit.replace(doc.uri, new vscode.Range(doc.positionAt(offer.start), doc.positionAt(offer.end)), offer.statement);
-        return [action];
-      },
-    },
-    { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] },
-  );
 
   // ---------- commands ----------
 
@@ -325,7 +291,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   lockfiles.onDidChange(onInstall); lockfiles.onDidCreate(onInstall);
 
   context.subscriptions.push(
-    log, build, diagnostics, status, hover, quickFix, lockfiles, ...commands, ...Object.values(decorations),
+    log, build, diagnostics, status, hover, lockfiles, ...commands, ...Object.values(decorations),
     build.onDidChange(refreshVisible),
     vscode.window.onDidChangeVisibleTextEditors(refreshVisible),
     vscode.window.onDidChangeActiveTextEditor((e) => { if (e) render(e.document); else status.hide(); }),

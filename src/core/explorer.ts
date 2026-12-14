@@ -1,4 +1,3 @@
-import { ALTERNATIVES } from './alternatives';
 import { APP, UNKNOWN, type BuildReport, type ChunkReport } from './buildReport';
 
 /**
@@ -47,7 +46,8 @@ export interface PackageSummary {
   version?: string;
   /** Installed copies when the package ships more than once. */
   copies?: Array<{ dir: string; version?: string; size: Sizes3 }>;
-  alternative?: string;
+  /** Packages in the build that depend on this one: why it is here, besides your own imports. */
+  requiredBy: string[];
 }
 
 export interface ExplorerData {
@@ -175,7 +175,7 @@ export function buildExplorer(report: BuildReport, versionOf: (pkg: string) => s
       chunks: [...(pkgChunks.get(name) ?? [])].sort(),
       version: versionOf(name),
       copies: copies && [...copies].map(([dir, version]) => ({ dir, version, size: copySize.get(dir) ?? zero() })),
-      alternative: ALTERNATIVES[name],
+      requiredBy: report.dependents.get(name) ?? [],
     };
   }).sort((a, b) => b.size.minified - a.size.minified);
 
@@ -271,18 +271,5 @@ function insightsFor(report: BuildReport, tree: XNode, packages: PackageSummary[
     out.push({ tone: 'good', title: 'Duplicated code', value: 'None', detail: 'every package ships once' });
   }
 
-  const swappable = packages.filter((p) => p.alternative && p.size.gzip > 1000);
-  if (swappable.length) {
-    const s = swappable[0];
-    out.push({
-      tone: 'warn',
-      title: 'Lighter options',
-      value: `${swappable.length}`,
-      detail: `${s.name} (${kb(s.size.gzip)}): ${s.alternative!.replace(/`/g, '')}`,
-      target: `p/${s.name}`,
-    });
-  } else {
-    out.push({ tone: 'good', title: 'Lighter options', value: 'None', detail: 'no known heavy package with a lighter drop-in' });
-  }
   return out;
 }

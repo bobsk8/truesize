@@ -60,6 +60,8 @@ export interface BuildReport {
   chunks: ChunkReport[];
   /** Installed copies of each package that ships more than once: copy dir → version. */
   copies: Map<string, Map<string, string | undefined>>;
+  /** For each package in the build, the other packages in the build that depend on it (from their package.json). */
+  dependents: Map<string, string[]>;
   warnings: string[];
 }
 
@@ -78,7 +80,7 @@ interface RawMap {
  */
 export async function analyzeBuild(root: string, mapFiles: string[]): Promise<BuildReport> {
   const report: BuildReport = {
-    root, builtAt: 0, files: 0, total: { minified: 0, gzip: 0, brotli: 0 }, packages: new Map(), modules: new Map(), chunks: [], copies: new Map(), warnings: [],
+    root, builtAt: 0, files: 0, total: { minified: 0, gzip: 0, brotli: 0 }, packages: new Map(), modules: new Map(), chunks: [], copies: new Map(), dependents: new Map(), warnings: [],
   };
   const limiter = new Limiter(4);
   await Promise.all(mapFiles.map((mapFile) => limiter.run(async () => {
@@ -90,6 +92,7 @@ export async function analyzeBuild(root: string, mapFiles: string[]): Promise<Bu
   })));
   report.chunks.sort((a, b) => a.file.localeCompare(b.file));
   await findCopies(report);
+  await findDependents(report);
   await findLoading(report);
   return report;
 }
@@ -122,6 +125,32 @@ async function findLoading(report: BuildReport): Promise<void> {
 }
 
 /** Packages bundled from more than one install directory (two versions, or the same one twice). */
+/**
+ * Why a package is in the build: which bundled packages declare it as a
+ * dependency. Read from the package.json of every installed copy that ships.
+ */
+async function findDependents(report: BuildReport): Promise<void> {
+  const dirs = new Map<string, Set<string>>();
+  for (const c of report.chunks) {
+    for (const m of c.modules) {
+      if (m.copy) (dirs.get(m.pkg) ?? dirs.set(m.pkg, new Set()).get(m.pkg)!).add(m.copy);
+    }
+  }
+  const dependents = new Map<string, Set<string>>();
+  await Promise.all([...dirs].map(async ([pkg, set]) => {
+    for (const dir of set) {
+      let manifest: Record<string, any>;
+      try { manifest = JSON.parse(await fs.readFile(path.resolve(report.root, dir, 'package.json'), 'utf8')); } catch { continue; }
+      const deps = { ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.peerDependencies };
+      for (const dep of Object.keys(deps)) {
+        if (dep === pkg || !dirs.has(dep)) continue; // only what actually ships
+        (dependents.get(dep) ?? dependents.set(dep, new Set()).get(dep)!).add(pkg);
+      }
+    }
+  }));
+  for (const [dep, set] of dependents) report.dependents.set(dep, [...set].sort());
+}
+
 async function findCopies(report: BuildReport): Promise<void> {
   const dirs = new Map<string, Set<string>>();
   for (const c of report.chunks) {

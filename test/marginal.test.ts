@@ -5,9 +5,7 @@ import { analyzeBuild } from '../src/core/buildReport';
 import { SizeCache } from '../src/core/cache';
 import { Engine, addedTo, type EngineSettings } from '../src/core/engine';
 import { isBarrelSource, type Measurement } from '../src/core/estimator';
-import { scanImports } from '../src/core/scanImports';
 import { moduleKey } from '../src/core/specifier';
-import { swapFor } from '../src/core/swaps';
 import { makeProject } from './helpers';
 
 /** An ES-module package split into one file per function, like lodash-es. */
@@ -16,16 +14,6 @@ const PARTS_PKG = {
   'node_modules/parts/index.js': `export { alpha } from './alpha.js'; export { beta } from './beta.js';`,
   'node_modules/parts/alpha.js': `export function alpha() { return ${JSON.stringify('a'.repeat(3000))}; }`,
   'node_modules/parts/beta.js': `export function beta() { return ${JSON.stringify('b'.repeat(4000))}; }`,
-};
-
-/** A fake heavy CommonJS "lodash" and a split ESM "lodash-es" with the same function. */
-const LODASH_PAIR = {
-  'node_modules/lodash/package.json': JSON.stringify({ name: 'lodash', version: '4.0.0', main: 'lodash.js' }),
-  'node_modules/lodash/lodash.js': `exports.debounce = function(){ return 1; }; exports.rest = function(){ return ${JSON.stringify('l'.repeat(20000))}; };`,
-  'node_modules/lodash-es/package.json': JSON.stringify({ name: 'lodash-es', version: '4.0.0', type: 'module', main: 'lodash.js', sideEffects: false }),
-  'node_modules/lodash-es/lodash.js': `export { default as debounce } from './debounce.js'; export { default as rest } from './rest.js';`,
-  'node_modules/lodash-es/debounce.js': `export default function debounce(){ return 1; }`,
-  'node_modules/lodash-es/rest.js': `export default function rest(){ return ${JSON.stringify('l'.repeat(20000))}; }`,
 };
 
 const settings: EngineSettings = { metric: 'minified', platform: 'auto', showTypeOnly: true, exclude: [] };
@@ -81,38 +69,6 @@ describe('cost added to a real build', () => {
     expect(alpha?.added).toMatchObject({ minified: 0, approx: false });
     expect(beta?.added?.minified).toBe(beta?.estimate?.minified);
     expect(beta?.added?.minified).toBeGreaterThan(4000);
-  });
-});
-
-describe('swaps', () => {
-  const swap = (statement: string) => swapFor(scanImports(statement)[0], statement.replace(/;$/, ''));
-  it('moves named lodash imports to lodash-es', () => {
-    expect(swap(`import { debounce, throttle as t } from 'lodash';`)?.statement).toBe(`import { debounce, throttle as t } from 'lodash-es'`);
-  });
-  it('leaves usages that would change meaning alone', () => {
-    expect(swap(`import _ from 'lodash';`)).toBeUndefined();
-    expect(swap(`import * as _ from 'lodash';`)).toBeUndefined();
-    expect(swap(`import { x } from 'lodash/fp';`)).toBeUndefined();
-  });
-  it('swaps drop-in default exports', () => {
-    expect(swap(`import cn from "classnames";`)?.statement).toBe(`import cn from "clsx"`);
-    expect(swap(`import equal from 'deep-equal';`)?.statement).toBe(`import { dequal as equal } from 'dequal'`);
-  });
-
-  it('offers the swap only with a measured saving', async () => {
-    const root = makeProject({ ...LODASH_PAIR, 'src/a.js': '' });
-    const engine = new Engine(new SizeCache(null), () => undefined, () => {});
-    const file = path.join(root, 'src/a.js');
-    const text = `import { debounce } from 'lodash';\n`;
-    let items = await engine.analyze(file, text, settings);
-    for (let i = 0; i < 50 && (items[0].state.kind !== 'sized'); i++) {
-      await new Promise((r) => setTimeout(r, 50));
-      items = await engine.analyze(file, text, settings);
-    }
-    const offer = await engine.swap(file, text, items[0], settings);
-    expect(offer?.to).toBe('lodash-es');
-    expect(offer?.statement).toBe(`import { debounce } from 'lodash-es'`);
-    expect(offer!.before.minified - offer!.after.minified).toBeGreaterThan(19000);
   });
 });
 
