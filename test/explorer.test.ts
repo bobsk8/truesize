@@ -39,7 +39,10 @@ describe('buildExplorer', () => {
     expect(total(data.byChunk)).toBe(report.total.minified);
     expect(data.byChunk.children!.map((c) => [c.name, c.loading])).toEqual([['dist/a.js', 'initial'], ['dist/b.js', 'lazy']]);
     expect(data.firstLoad!.minified).toBe(report.chunks.find((c) => c.file === 'dist/a.js')!.minified);
-    expect(data.insights[0]).toMatchObject({ title: 'First load' });
+    expect(data.insights.gzip[0]).toMatchObject({ title: 'First load' });
+    // What the bundler adds is one thing, not a folder holding a file of the same name.
+    const glue = [...data.byPackage.children!, ...data.byChunk.children!.flatMap((c) => c.children ?? [])].filter((n) => n.kind === 'other');
+    for (const g of glue) expect(g.children).toBeUndefined();
 
     // Your code keeps real paths, so it can be opened.
     const app = find(data.byPackage, APP)!;
@@ -62,7 +65,7 @@ describe('buildExplorer', () => {
     expect(summary.chunks).toEqual(['dist/a.js', 'dist/b.js']);
     expect(data.packages.find((p) => p.name === 'blob')!.version).toBe('2.0.0');
 
-    const dup = data.insights.find((i) => i.title === 'Duplicated code')!;
+    const dup = data.insights.gzip.find((i) => i.id === 'dup')!;
     expect(dup.tone).toBe('warn');
     expect(dup.detail).toContain('shaky ×2');
   });

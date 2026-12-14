@@ -1,4 +1,8 @@
-import { APP, UNKNOWN, type BuildReport, type ChunkReport } from './buildReport';
+import * as path from 'node:path';
+import { APP, firstLoadOf, UNKNOWN, type BuildReport, type ChunkReport } from './buildReport';
+import { checkBudget, type Budget, type BudgetCheck } from './budget';
+import { changeLabel, diffBuilds, isEmptyDiff, summarize, type BuildDiff, type BuildSummary } from './diff';
+import { formatBytes, signed } from './format';
 
 /**
  * Turns a build report into the trees and insights the Build Explorer draws.
@@ -31,6 +35,7 @@ export interface XNode {
 }
 
 export interface Insight {
+  id: 'firstLoad' | 'deps' | 'dup' | 'diff' | 'budget';
   tone: 'good' | 'warn' | 'info';
   title: string;
   value: string;
@@ -50,7 +55,23 @@ export interface PackageSummary {
   requiredBy: string[];
 }
 
+export interface ExplorerOptions {
+  /** Installed version of a package, for display. */
+  versionOf?: (pkg: string) => string | undefined;
+  /** Project name shown in the header; defaults to the folder name. */
+  name?: string;
+  /** The build before this one, to show what changed. */
+  previous?: BuildSummary;
+  budget?: Budget;
+}
+
 export interface ExplorerData {
+  /** Project name, for the header and the report. */
+  name: string;
+  /** What changed since the previous build; absent on the first build seen. */
+  diff?: BuildDiff;
+  /** Size budget from package.json, checked against this build; absent when none is set. */
+  budget?: { metric: Budget['metric']; checks: BudgetCheck[] };
   root: string;
   builtAt: number;
   files: number;
@@ -60,9 +81,11 @@ export interface ExplorerData {
   byPackage: XNode;
   byChunk: XNode;
   packages: PackageSummary[];
-  insights: Insight[];
+  /** The cards above the chart, for each size measure. */
+  insights: Record<keyof Sizes3, Insight[]>;
 }
 
+const MAX_DEPTH = 32;
 const zero = (): Sizes3 => ({ minified: 0, gzip: 0, brotli: 0 });
 const add = (a: Sizes3, b: Sizes3) => { a.minified += b.minified; a.gzip += b.gzip; a.brotli += b.brotli; };
 
@@ -84,9 +107,13 @@ class Tree {
     if (!t) { t = new Tree(`${this.node.id}/${name}`, name, kind, { pkg: this.node.pkg, ...extra }); this.kids.set(name, t); }
     return t;
   }
+  /** Adds bytes to this node itself (a node with no parts). */
+  grow(size: Sizes3): void { add(this.node.size, size); }
   /** Adds a module at a slash-separated path under this node. */
   insert(relPath: string, size: Sizes3, extra: Partial<XNode>): void {
-    const parts = relPath.split('/').filter(Boolean);
+    let parts = relPath.split('/').filter(Boolean);
+    // Deeper than any real project: the tail stays one name, so the tree (and every walk over it) stays shallow.
+    if (parts.length > MAX_DEPTH) parts = [...parts.slice(0, MAX_DEPTH - 1), parts.slice(MAX_DEPTH - 1).join('/')];
     let t: Tree = this;
     parts.forEach((part, i) => { t = t.child(part, i === parts.length - 1 ? 'module' : 'dir'); });
     if (t.node.kind === 'module' && t.node.size.minified > 0) t.node.dup = true; // same module in another chunk
@@ -113,7 +140,9 @@ function insidePackage(id: string, copy: string | undefined): string {
   return copy && id.startsWith(copy) ? id.slice(copy.length + 1) : id;
 }
 
-export function buildExplorer(report: BuildReport, versionOf: (pkg: string) => string | undefined = () => undefined): ExplorerData {
+export function buildExplorer(report: BuildReport, options: ExplorerOptions | ExplorerOptions['versionOf'] = {}): ExplorerData {
+  const opts: ExplorerOptions = typeof options === 'function' ? { versionOf: options } : options ?? {};
+  const versionOf = opts.versionOf ?? (() => undefined);
   const byPkgRoot = new Tree('p', 'Build', 'root');
   const byChunkRoot = new Tree('c', 'Build', 'root');
   const app = byPkgRoot.child(APP, 'app', { pkg: APP });
@@ -129,8 +158,8 @@ export function buildExplorer(report: BuildReport, versionOf: (pkg: string) => s
         app.insert(m.id, size, { file: m.file, pkg: APP });
         c.child(APP, 'app', { pkg: APP }).insert(m.id, size, { file: m.file, pkg: APP });
       } else if (m.pkg === UNKNOWN) {
-        byPkgRoot.child(UNKNOWN, 'other').insert('bundler glue', size, {});
-        c.child(UNKNOWN, 'other').insert('bundler glue', size, {});
+        byPkgRoot.child(UNKNOWN, 'other').grow(size);
+        c.child(UNKNOWN, 'other').grow(size);
       } else {
         const copies = report.copies.get(m.pkg);
         let p = byPkgRoot.child(m.pkg, 'package', { pkg: m.pkg });
@@ -179,9 +208,15 @@ export function buildExplorer(report: BuildReport, versionOf: (pkg: string) => s
     };
   }).sort((a, b) => b.size.minified - a.size.minified);
 
-  const initial = report.chunks.filter((c) => c.loading === 'initial');
-  const firstLoad = report.chunks.some((c) => c.loading) ? initial.reduce((a, c) => { add(a, c); return a; }, zero()) : undefined;
+  const firstLoad = firstLoadOf(report);
+  const previous = opts.previous && opts.previous.builtAt < report.builtAt ? opts.previous : undefined;
+  const diff = previous ? diffBuilds(previous, summarize(report)) : undefined;
+  const checks = checkBudget(opts.budget, report.total, firstLoad);
+  const budget = opts.budget && checks.length ? { metric: opts.budget.metric, checks } : undefined;
   return {
+    name: opts.name ?? path.basename(report.root),
+    ...(diff && !isEmptyDiff(diff) ? { diff } : {}),
+    ...(budget ? { budget } : {}),
     firstLoad,
     root: report.root,
     builtAt: report.builtAt,
@@ -190,7 +225,11 @@ export function buildExplorer(report: BuildReport, versionOf: (pkg: string) => s
     byPackage,
     byChunk,
     packages,
-    insights: insightsFor(report, byPackage, packages),
+    insights: {
+      minified: insightsFor(report, packages, diff, budget, 'minified'),
+      gzip: insightsFor(report, packages, diff, budget, 'gzip'),
+      brotli: insightsFor(report, packages, diff, budget, 'brotli'),
+    },
   };
 }
 
@@ -200,75 +239,89 @@ function pct(part: number, whole: number): string {
   return p < 1 && p > 0 ? '<1%' : `${Math.round(p)}%`;
 }
 
-function kb(bytes: number): string {
-  if (bytes < 1000) return `${Math.round(bytes)} B`;
-  const k = bytes / 1000;
-  return `${k < 10 ? k.toFixed(1) : Math.round(k)} kB`;
-}
-
-function insightsFor(report: BuildReport, tree: XNode, packages: PackageSummary[]): Insight[] {
-  const total = report.total.gzip;
+/**
+ * The cards above the chart, in one size measure. Two are always there (first
+ * load when the build has HTML, and the share of dependencies); the others
+ * appear only when they have something to say.
+ */
+function insightsFor(report: BuildReport, packages: PackageSummary[], diff: BuildDiff | undefined, budget: ExplorerData['budget'], metric: keyof Sizes3): Insight[] {
+  const total = report.total[metric];
   const out: Insight[] = [];
+  const sum = (chunks: ChunkReport[]) => chunks.reduce((a, c) => a + c[metric], 0);
   const initial = report.chunks.filter((c) => c.loading === 'initial');
   if (initial.length) {
-    const first = initial.reduce((a, c) => a + c.gzip, 0);
     const lazy = report.chunks.filter((c) => c.loading === 'lazy');
     out.push({
-      tone: first > 200_000 ? 'warn' : 'good',
+      id: 'firstLoad',
+      tone: 'info',
       title: 'First load',
-      value: kb(first),
-      detail: `${initial.length} file${initial.length > 1 ? 's' : ''} with the page${lazy.length ? ` · ${lazy.length} on demand (${kb(lazy.reduce((a, c) => a + c.gzip, 0))})` : ''}`,
+      value: formatBytes(sum(initial)),
+      detail: lazy.length ? `+${formatBytes(sum(lazy))} on demand` : 'nothing loads on demand',
     });
   }
-  const app = tree.children?.find((c) => c.kind === 'app');
-  const deps = packages.reduce((a, p) => a + p.size.gzip, 0);
+  const deps = packages.reduce((a, p) => a + p.size[metric], 0);
   out.push({
+    id: 'deps',
     tone: 'info',
     title: 'Dependencies',
     value: pct(deps, total),
-    detail: `${kb(deps)} gzip from ${packages.length} package${packages.length === 1 ? '' : 's'} · your code ${kb(app?.size.gzip ?? 0)}`,
-    target: packages[0] ? `p/${packages[0].name}` : undefined,
+    detail: `${formatBytes(deps)} from ${packages.length} package${packages.length === 1 ? '' : 's'}`,
   });
 
-  const top = packages[0];
-  if (top) {
-    out.push({
-      tone: top.size.gzip / total > 0.3 ? 'warn' : 'info',
-      title: 'Heaviest package',
-      value: top.name,
-      detail: `${kb(top.size.gzip)} gzip · ${pct(top.size.gzip, total)} of the build`,
-      target: `p/${top.name}`,
-    });
-  }
-
-  // Duplicates: extra installed copies, and code repeated across chunks.
+  // Shipped more than once: extra installed copies, and code repeated across emitted files.
   const copies = packages.filter((p) => p.copies && p.copies.length > 1);
-  const wastedCopies = copies.reduce((a, p) => {
-    const sizes = p.copies!.map((c) => c.size.gzip).sort((x, y) => y - x);
+  const extraCopies = copies.reduce((a, p) => {
+    const sizes = p.copies!.map((c) => c.size[metric]).sort((x, y) => y - x);
     return a + sizes.slice(1).reduce((s, x) => s + x, 0);
   }, 0);
-  const repeated = new Map<string, { bytes: number; n: number; pkg: string }>();
+  const repeated = new Map<string, { bytes: number; n: number }>();
   for (const chunk of report.chunks) {
     for (const m of chunk.modules) {
       if (m.pkg === UNKNOWN) continue;
-      const r = repeated.get(m.id) ?? { bytes: 0, n: 0, pkg: m.pkg };
-      r.bytes = Math.max(r.bytes, sizesIn(chunk, m.bytes).gzip);
+      const r = repeated.get(m.id) ?? { bytes: 0, n: 0 };
+      r.bytes = Math.max(r.bytes, sizesIn(chunk, m.bytes)[metric]);
       r.n++;
       repeated.set(m.id, r);
     }
   }
-  const wastedChunks = [...repeated.values()].filter((r) => r.n > 1).reduce((a, r) => a + r.bytes * (r.n - 1), 0);
-  if (copies.length || wastedChunks > 0) {
+  const extraChunks = [...repeated.values()].filter((r) => r.n > 1).reduce((a, r) => a + r.bytes * (r.n - 1), 0);
+  if (copies.length || extraChunks > 0) {
     const names = copies.map((p) => `${p.name} ×${p.copies!.length}`);
     out.push({
+      id: 'dup',
       tone: 'warn',
-      title: 'Duplicated code',
-      value: kb(wastedCopies + wastedChunks),
-      detail: names.length ? `${names.slice(0, 2).join(', ')}${names.length > 2 ? '…' : ''} installed more than once` : 'same modules shipped in several chunks',
+      title: 'Shipped more than once',
+      value: `${formatBytes(extraCopies + extraChunks)} extra`,
+      detail: names.length ? `${names.slice(0, 2).join(', ')}${names.length > 2 ? '…' : ''}` : 'same modules in several emitted files',
       target: copies[0] ? `p/${copies[0].name}` : undefined,
     });
-  } else {
-    out.push({ tone: 'good', title: 'Duplicated code', value: 'None', detail: 'every package ships once' });
+  }
+
+  if (diff && !isEmptyDiff(diff)) {
+    const moved = [...diff.added, ...diff.removed, ...diff.changed]
+      .sort((a, b) => Math.abs(b.after[metric] - b.before[metric]) - Math.abs(a.after[metric] - a.before[metric]));
+    const top = moved[0];
+    out.push({
+      id: 'diff',
+      tone: diff.total[metric] > 0 ? 'warn' : 'good',
+      title: 'Since last build',
+      value: signed(diff.total[metric]),
+      detail: top ? `${changeLabel(top.name)} ${signed(top.after[metric] - top.before[metric])}${moved.length > 1 ? ` · ${moved.length - 1} more` : ''}` : 'same packages, different size',
+      target: top && top.after.minified > 0 && top.name !== APP && top.name !== UNKNOWN ? `p/${top.name}` : undefined,
+    });
+  }
+
+  // Within budget there is nothing to say. Over it: by how much, in the budget's own measure.
+  const worst = [...(budget?.checks ?? [])].sort((a, b) => b.over - a.over)[0];
+  if (budget && worst && worst.over > 0) {
+    const what = worst.what === 'firstLoad' ? 'first load' : 'total';
+    out.push({
+      id: 'budget',
+      tone: 'warn',
+      title: 'Over budget',
+      value: `+${formatBytes(worst.over)}`,
+      detail: `${what} ${formatBytes(worst.actual)} of ${formatBytes(worst.limit)}${budget.metric === metric ? '' : ` ${budget.metric}`}`,
+    });
   }
 
   return out;

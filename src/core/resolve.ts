@@ -1,3 +1,4 @@
+import { isPackageName } from './paths';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
@@ -20,6 +21,8 @@ export class PackageResolver {
   private cache = new Map<string, Promise<PackageInfo | null>>();
 
   resolve(fromDir: string, pkg: string): Promise<PackageInfo | null> {
+    // A name becomes a path segment below: only real package names get that far.
+    if (!isPackageName(pkg)) return Promise.resolve(null);
     const key = `${fromDir}\0${pkg}`;
     let hit = this.cache.get(key);
     if (!hit) {
@@ -61,6 +64,7 @@ export class PackageResolver {
 
 async function readJson(file: string): Promise<Record<string, any> | null> {
   try {
+    if ((await fs.stat(file)).size > 2 * 1024 * 1024) return null;
     return JSON.parse(await fs.readFile(file, 'utf8'));
   } catch {
     return null;

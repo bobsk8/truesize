@@ -64,7 +64,7 @@ describe('MCP tools', () => {
     await build(root, 'src/main.js');
     const report = await call('build_report');
     expect(report).toMatch(/Total: .* gzip/);
-    expect(report).toMatch(/- shaky@1\.2\.3: /);
+    expect(report).toMatch(/\| shaky@1\.2\.3 \| /);
     const why = await call('why_package', { name: 'shaky' });
     expect(why).toMatch(/In the build: /);
     expect(why).toMatch(/- src\/main\.js:1/);

@@ -1,3 +1,4 @@
+import { stripQuery } from './paths';
 import { builtinModules } from 'node:module';
 
 const BUILTINS = new Set(builtinModules);
@@ -17,6 +18,7 @@ export interface BareSpecifier {
 export function parseBareSpecifier(spec: string): BareSpecifier | null {
   if (!spec || spec.startsWith('.') || spec.startsWith('/') || spec.startsWith('#') || spec.startsWith('~')) return null;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(spec)) return null; // node:, http:, data:, virtual:, file:, C:\
+  if (spec.length > 500 || spec.includes('\\')) return null;
   const parts = spec.split('/');
   let pkg: string;
   let rest: string[];
@@ -30,6 +32,8 @@ export function parseBareSpecifier(spec: string): BareSpecifier | null {
   }
   if (!/^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i.test(pkg)) return null;
   if (BUILTINS.has(pkg) || BUILTINS.has(spec)) return null;
+  // `pkg/../../x` is a path out of the package, not a file of it: never resolved.
+  if (rest.some((part) => part === '..' || part === '.')) return null;
   return { pkg, subpath: rest.length ? `/${rest.join('/')}` : '' };
 }
 
@@ -56,7 +60,7 @@ export function packageFromPath(path: string): string | null {
  * Returns null for first-party code.
  */
 export function moduleKey(path: string): string | null {
-  const p = path.replace(/\\/g, '/').replace(/[?#].*$/, '');
+  const p = stripQuery(path.replace(/\\/g, '/'));
   const idx = p.lastIndexOf('node_modules/');
   if (idx < 0) return null;
   const key = p.slice(idx + 'node_modules/'.length);

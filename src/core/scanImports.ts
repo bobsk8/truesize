@@ -14,6 +14,9 @@
  * "Don't" from derailing the scan.
  */
 
+/** Characters one line may spend on slashes that turn out not to start a regex. */
+const REGEX_FAIL_BUDGET = 8192;
+
 export type ImportKind = 'static' | 'reexport' | 'side-effect' | 'dynamic' | 'require';
 
 export interface ImportRef {
@@ -135,20 +138,31 @@ export function scanImports(src: string): ImportRef[] {
     }
     return p + 1;
   };
+  // A '/' that is not a regex after all costs a scan to the end of its line.
+  // Text made of such slashes would cost that for every character, so failed
+  // scans share a budget per line: past it, '/' on that line is not tried again.
+  let failEnd = -1;
+  let failCost = 0;
+  const failed = (p: number, end: number): number => {
+    failCost = end === failEnd ? failCost + (end - p) : end - p;
+    failEnd = end;
+    return p + 1;
+  };
   /** Skip a regex literal starting at p ('/'). */
   const skipRegex = (p: number): number => {
+    if (p < failEnd && failCost > REGEX_FAIL_BUDGET) return p + 1;
     let j = p + 1;
     let inClass = false;
     while (j < n) {
       const c = src.charCodeAt(j);
       if (c === Ch.Backslash) { j += 2; continue; }
-      if (c === Ch.LF || c === Ch.CR) return p + 1; // not a regex after all
+      if (c === Ch.LF || c === Ch.CR) return failed(p, j); // not a regex after all
       if (inClass) { if (c === Ch.RBracket) inClass = false; }
       else if (c === Ch.LBracket) inClass = true;
       else if (c === Ch.Slash) { j++; while (j < n && isIdentPart(src.charCodeAt(j))) j++; return j; }
       j++;
     }
-    return p + 1;
+    return failed(p, n);
   };
   /** Scan template literal body from p (just after '`' or '}' closing an expression). */
   const skipTemplateBody = (p: number): number => {

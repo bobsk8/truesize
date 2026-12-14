@@ -54,7 +54,12 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": true
+      "supported": "limited",
+      "description": "In Restricted Mode TrueSize still measures imports and reads builds, but ignores workspace settings that choose which files are read.",
+      "restrictedConfigurations": [
+        "truesize.build.sourceMapGlobs",
+        "truesize.exclude"
+      ]
     },
     "virtualWorkspaces": {
       "supported": false,
@@ -72,8 +77,16 @@
         "title": "TrueSize: Open Build Explorer"
       },
       {
+        "command": "truesize.copyReport",
+        "title": "TrueSize: Copy build report as Markdown"
+      },
+      {
+        "command": "truesize.setBudget",
+        "title": "TrueSize: Set size budget"
+      },
+      {
         "command": "truesize.rescanBuild",
-        "title": "TrueSize: Rescan build output"
+        "title": "TrueSize: Read the build again"
       },
       {
         "command": "truesize.clearCache",
@@ -145,14 +158,14 @@
             "type": "string"
           },
           "default": [
-            "dist/**/*.js.map",
-            "build/**/*.js.map",
-            "out/**/*.js.map",
-            ".next/static/**/*.js.map",
-            ".output/public/**/*.js.map",
-            ".svelte-kit/output/client/**/*.js.map"
+            "**/dist/**/*.js.map",
+            "**/build/**/*.js.map",
+            "**/out/**/*.js.map",
+            "**/.next/static/**/*.js.map",
+            "**/.output/public/**/*.js.map",
+            "**/.svelte-kit/output/client/**/*.js.map"
           ],
-          "description": "Glob patterns (relative to each workspace folder) of client build source maps."
+          "description": "Glob patterns of client build source maps, relative to each workspace folder (node_modules is always skipped). Patterns that leave the folder are ignored. In a monorepo each build is matched to the nearest package.json."
         },
         "truesize.exclude": {
           "type": "array",
@@ -169,6 +182,56 @@
         "id": "truesize",
         "label": "TrueSize"
       }
+    ],
+    "walkthroughs": [
+      {
+        "id": "truesize.start",
+        "title": "Get started with TrueSize",
+        "description": "See what every import costs in your real build.",
+        "steps": [
+          {
+            "id": "inline",
+            "title": "See the size of every import",
+            "description": "Open a JavaScript or TypeScript file. Each import shows one number at the end of its line.\n[Toggle inline sizes](command:truesize.toggle)",
+            "media": {
+              "markdown": "resources/walkthrough/inline.md"
+            }
+          },
+          {
+            "id": "build",
+            "title": "Get exact numbers from your build",
+            "description": "Build your app with source maps. TrueSize reads them and shows what really ships, marked ✓.\n[Read the build again](command:truesize.rescanBuild)",
+            "media": {
+              "markdown": "resources/walkthrough/build.md"
+            },
+            "completionEvents": [
+              "onCommand:truesize.rescanBuild"
+            ]
+          },
+          {
+            "id": "explorer",
+            "title": "Explore the build",
+            "description": "A map, rings or a list of everything you ship. Click to look inside.\n[Open Build Explorer](command:truesize.showBuild)",
+            "media": {
+              "markdown": "resources/walkthrough/explorer.md"
+            },
+            "completionEvents": [
+              "onCommand:truesize.showBuild"
+            ]
+          },
+          {
+            "id": "agents",
+            "title": "Let your AI agent check sizes",
+            "description": "Coding agents can ask TrueSize what an import adds before they write it.\n[Use from AI agents](command:truesize.setupAgents)",
+            "media": {
+              "markdown": "resources/walkthrough/agents.md"
+            },
+            "completionEvents": [
+              "onCommand:truesize.setupAgents"
+            ]
+          }
+        ]
+      }
     ]
   },
   "scripts": {
@@ -176,10 +239,14 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit -p .",
-    "test": "vitest run",
+    "test": "vitest run --coverage",
     "bench": "esbuild scripts/accuracy.ts --bundle --platform=node --format=cjs --external:esbuild --log-level=warning --outfile=out/accuracy.cjs && node out/accuracy.cjs",
     "package": "vsce package",
-    "e2e": "npm run build && esbuild test/e2e/suite.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/e2e/suite.cjs --log-level=warning && esbuild scripts/e2e.ts --bundle --platform=node --format=cjs --external:esbuild --external:@vscode/test-electron --outfile=out/e2e/run.cjs --log-level=warning && node out/e2e/run.cjs"
+    "e2e": "npm run build && esbuild test/e2e/suite.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/e2e/suite.cjs --log-level=warning && esbuild scripts/e2e.ts --bundle --platform=node --format=cjs --external:esbuild --external:@vscode/test-electron --outfile=out/e2e/run.cjs --log-level=warning && node out/e2e/run.cjs",
+    "preview": "node esbuild.mjs && esbuild scripts/preview.ts --bundle --platform=node --format=cjs --external:esbuild --log-level=warning --outfile=out/preview/gen.cjs && node out/preview/gen.cjs",
+    "test:watch": "vitest",
+    "audit:vsix": "esbuild scripts/audit-vsix.ts --bundle --platform=node --format=cjs --log-level=warning --outfile=out/audit-vsix.cjs && node out/audit-vsix.cjs",
+    "package:all": "node scripts/package-all.mjs"
   },
   "dependencies": {
     "esbuild": "^0.25.0"
@@ -187,8 +254,10 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.85.0",
+    "@vitest/coverage-v8": "^3.2.7",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.0.0",
+    "happy-dom": "^17.6.3",
     "typescript": "^5.6.0",
     "vitest": "^3.0.0"
   }

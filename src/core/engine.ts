@@ -13,6 +13,8 @@ export interface EngineSettings {
   platform: Platform | 'auto';
   showTypeOnly: boolean;
   exclude: string[];
+  /** Workspace folder of the file being analysed, when it has one. */
+  boundary?: string;
 }
 
 /** What an import adds to the build on top of what it already ships. */
@@ -30,7 +32,14 @@ export type ItemState =
   | { kind: 'missing' }                         // package not installed
   | { kind: 'pending' }                         // measuring
   | { kind: 'failed'; message: string }
-  | { kind: 'sized'; estimate?: Measurement; build?: BuildFact; added?: Added };
+  | {
+    kind: 'sized';
+    estimate?: Measurement;
+    build?: BuildFact;
+    added?: Added;
+    /** The build ships this package, but was made before the installed version: its numbers are not trusted. */
+    stale?: boolean;
+  };
 
 export interface BuildFact extends PackageInBuild {
   builtAt: number;
@@ -80,7 +89,7 @@ export class Engine {
   }
 
   private stateFor(ref: ImportRef, info: PackageInfo, dir: string, report: BuildReport | undefined, s: EngineSettings): ItemState {
-    const req = { ref, pkg: info.name, version: info.version, resolveDir: dir, externals: info.peers, platform: s.platform };
+    const req = { ref, pkg: info.name, version: info.version, resolveDir: dir, externals: info.peers, platform: s.platform, identity: `${info.dir}@${info.installedAt}`, boundary: s.boundary };
     const key = cacheKey(req);
     const estimate = this.cache.get(key);
 
@@ -90,7 +99,8 @@ export class Engine {
     if (fact && report && report.builtAt >= info.installedAt) build = { ...fact, builtAt: report.builtAt };
 
     const trusted = report && report.builtAt >= info.installedAt ? report : undefined;
-    if (estimate) return { kind: 'sized', estimate, build, added: trusted ? addedTo(trusted, estimate) : undefined };
+    const stale = !!fact && !build;
+    if (estimate) return { kind: 'sized', estimate, build, added: trusted ? addedTo(trusted, estimate) : undefined, ...(stale ? { stale } : {}) };
     const failed = this.failures.get(key);
     if (failed === undefined && !this.inflight.has(key)) {
       const p = this.estimator.estimate(req, key).then((r) => {

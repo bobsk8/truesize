@@ -2,18 +2,21 @@ import * as esbuild from 'esbuild';
 import { promisify } from 'node:util';
 import * as zlib from 'node:zlib';
 import { builtinModules } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import * as nodePath from 'node:path';
 import type { ImportRef } from './scanImports';
-import { Limiter, withTimeout } from './limiter';
+import { Limiter, TimeoutError, withTimeout } from './limiter';
 import { moduleKey, packageFromPath } from './specifier';
+import { isInside } from './paths';
 
 const gzip = promisify(zlib.gzip);
 const brotli = promisify(zlib.brotliCompress);
 const BUILTINS = new Set(builtinModules);
+/** esbuild reports metafile paths relative to its working directory: pin it, so they can always be resolved back. */
+const WORKDIR = process.cwd();
 
 /** Bump when the measuring method changes, so cached numbers are recomputed. */
-export const ENGINE_VERSION = 3;
+export const ENGINE_VERSION = 4;
 
 export type Platform = 'browser' | 'node';
 
@@ -44,6 +47,10 @@ export interface EstimateRequest {
   /** Packages treated as shared with the app and left out of the cost. */
   externals: string[];
   platform: Platform | 'auto';
+  /** Which installed copy this is (folder + install time): the same name and version elsewhere is measured on its own. */
+  identity?: string;
+  /** Workspace folder. With it, a bundle that pulls in a file from outside it (and outside any node_modules) is not reported. */
+  boundary?: string;
 }
 
 /**
@@ -69,8 +76,34 @@ export function entryFor(ref: ImportRef): string {
 export function cacheKey(req: EstimateRequest): string {
   return [
     ENGINE_VERSION, esbuild.version, req.pkg, req.version, req.platform,
-    [...req.externals].sort().join(','), entryFor(req.ref),
+    [...req.externals].sort().join(','), entryFor(req.ref), req.identity ?? '',
   ].join('|');
+}
+
+const ENTRY = '<truesize-entry>.js';
+
+/**
+ * The bundle without its trailing `export{…}`, which only exists to keep the
+ * used bindings alive. Looks at the last few `export` keywords only, so its
+ * cost does not depend on what a package puts in its strings.
+ */
+export function withoutTrailingExport(js: string): string {
+  let at = js.length;
+  for (let tries = 0; tries < 8; tries++) {
+    at = js.lastIndexOf('export', at - 1);
+    if (at < 0) break;
+    if (/^export\s*\{[^}]*\};?\s*$/.test(js.slice(at))) return js.slice(0, at);
+    if (at === 0) break;
+  }
+  return js;
+}
+
+/** Inputs of a bundle that are neither in a node_modules folder nor inside the workspace. */
+export function outsideInputs(metafile: esbuild.Metafile, boundary: string): string[] {
+  return Object.keys(metafile.inputs)
+    .filter((key) => key !== ENTRY && !key.startsWith('<'))
+    .map((key) => nodePath.resolve(WORKDIR, key.replace(/^\(disabled\):/, '')))
+    .filter((file) => !/[\\/]node_modules[\\/]/.test(file) && !isInside(boundary, file));
 }
 
 export interface EstimatorOptions {
@@ -110,9 +143,13 @@ export class Estimator {
   private async measure(req: EstimateRequest, platform: Platform): Promise<EstimateResult & { needsNode?: boolean }> {
     const external = req.externals.flatMap((p) => [p, `${p}/*`]);
     try {
-      const result = await withTimeout(
-        esbuild.build({
-          stdin: { contents: entryFor(req.ref), resolveDir: req.resolveDir, sourcefile: '<truesize-entry>.js', loader: 'js' },
+      // A context, not a one-off build: a measurement that times out is cancelled instead of left running.
+      const ctx = await esbuild.context({
+          stdin: { contents: entryFor(req.ref), resolveDir: req.resolveDir, sourcefile: ENTRY, loader: 'js' },
+          // Packages are measured as published. The workspace's tsconfig.json (its `paths` could
+          // point an import at any file on disk) is not consulted.
+          tsconfigRaw: '{}',
+          absWorkingDir: WORKDIR,
           bundle: true,
           write: false,
           outdir: 'out',
@@ -134,12 +171,21 @@ export class Estimator {
             '.svg': 'empty', '.ico': 'empty', '.woff': 'empty', '.woff2': 'empty', '.ttf': 'empty', '.eot': 'empty',
             '.node': 'empty', '.wasm': 'empty',
           },
-        }),
-        this.timeoutMs,
-      );
-      const js = result.outputFiles.filter((f) => f.path.endsWith('.js')).map((f) => f.text).join('');
-      // The trailing `export{…}` only exists to keep the used bindings alive; it is not part of the cost.
-      const buf = Buffer.from(js.replace(/export\s*\{[^}]*\};?\s*$/, '').trimEnd(), 'utf8');
+      });
+      let result: Awaited<ReturnType<typeof ctx.rebuild>>;
+      try {
+        result = await withTimeout(ctx.rebuild(), this.timeoutMs);
+      } catch (err) {
+        if (err instanceof TimeoutError) void ctx.cancel().catch(() => undefined);
+        throw err;
+      } finally {
+        void ctx.dispose().catch(() => undefined);
+      }
+      if (req.boundary && outsideInputs(result.metafile!, req.boundary).length) {
+        return { ok: false, reason: 'error', message: 'It imports a file outside the workspace and node_modules; TrueSize does not measure those.' };
+      }
+      const js = result.outputFiles!.filter((f) => f.path.endsWith('.js')).map((f) => f.text).join('');
+      const buf = Buffer.from(withoutTrailingExport(js).trimEnd(), 'utf8');
       const [gz, br] = await Promise.all([
         gzip(buf, { level: 9 }),
         brotli(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }),
@@ -163,7 +209,7 @@ export class Estimator {
       };
     } catch (err: any) {
       const message: string = err?.errors?.[0]?.text ?? err?.message ?? String(err);
-      if (err?.constructor?.name === 'TimeoutError') return { ok: false, reason: 'timeout', message };
+      if (err instanceof TimeoutError) return { ok: false, reason: 'timeout', message };
       const missing = /Could not resolve "([^"]+)"/.exec(message)?.[1];
       if (missing && BUILTINS.has(missing.replace(/^node:/, ''))) {
         return { ok: false, reason: 'error', message, needsNode: true };
@@ -209,8 +255,8 @@ export function isBarrelSource(code: string): boolean {
 
 function isBarrel(file: string): boolean {
   try {
-    const code = readFileSync(nodePath.resolve(file), 'utf8');
-    return code.length < 20_000 && isBarrelSource(code);
+    const full = nodePath.resolve(WORKDIR, file);
+    return statSync(full).size < 20_000 && isBarrelSource(readFileSync(full, 'utf8'));
   } catch {
     return false;
   }

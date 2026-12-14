@@ -50,16 +50,79 @@ export function forEachSegment(mappings: string, cb: (line: number, col: number,
   }
 }
 
+/** Segments per generated line, flat: [col, src, col, src, ...]. */
+export type SegmentLines = Array<number[] | undefined>;
+
+/**
+ * Limits on one source map. A real bundle of tens of megabytes stays far below
+ * them; a hostile map ("A;" repeated) would otherwise cost about a hundred
+ * times its size in memory.
+ */
+export const MAX_SEGMENTS = 8_000_000;
+export const MAX_LINES = 2_000_000;
+
+class Budget {
+  private segments = 0;
+  private lines = 0;
+  /** Counts one segment; `fresh` when it opens a line. Throws past the limits. */
+  take(fresh: boolean): void {
+    if (++this.segments > MAX_SEGMENTS || (fresh && ++this.lines > MAX_LINES)) throw new Error('source map too large to read');
+  }
+}
+
+function push(lines: SegmentLines, budget: Budget, line: number, col: number, src: number): void {
+  const at = lines[line];
+  budget.take(!at);
+  // A literal, not [] + push: an empty array that grows reserves room for 17 items.
+  if (at) at.push(col, src); else lines[line] = [col, src];
+}
+
+export function decodeLines(mappings: string): SegmentLines {
+  const lines: SegmentLines = [];
+  const budget = new Budget();
+  forEachSegment(mappings, (line, col, src) => push(lines, budget, line, col, src));
+  return lines;
+}
+
+export interface MapSection {
+  offset?: { line?: number; column?: number };
+  map?: { sources?: unknown; sourceRoot?: unknown; mappings?: unknown };
+}
+
+/**
+ * Flattens an indexed source map (`sections`, written by some bundlers and by
+ * tools that concatenate files) into one list of sources and one set of lines.
+ * Each section's segments are shifted to where the section starts.
+ */
+export function flattenSections(sections: MapSection[]): { sources: string[]; lines: SegmentLines } {
+  const sources: string[] = [];
+  const lines: SegmentLines = [];
+  const budget = new Budget();
+  for (const s of sections) {
+    const map = s?.map;
+    if (!map || typeof map.mappings !== 'string' || !Array.isArray(map.sources)) continue;
+    const baseLine = Math.min(MAX_LINES, Math.max(0, Math.floor(Number(s.offset?.line) || 0)));
+    const baseCol = Math.max(0, Number(s.offset?.column) || 0);
+    const baseSource = sources.length;
+    const root = typeof map.sourceRoot === 'string' && map.sourceRoot ? map.sourceRoot.replace(/\/?$/, '/') : '';
+    for (const src of map.sources) sources.push(root + String(src ?? ''));
+    forEachSegment(map.mappings, (line, col, src) => {
+      // Only the section's first line starts mid-line; later lines start at column 0.
+      push(lines, budget, baseLine + line, line === 0 ? baseCol + col : col, src === UNMAPPED ? UNMAPPED : baseSource + src);
+    });
+  }
+  return { sources, lines };
+}
+
 /** Bytes (UTF-8) of `code` charged to each source index of the map. */
 export function attributeBytes(code: string, mappings: string): Map<number, number> {
+  return attributeLines(code, decodeLines(mappings));
+}
+
+/** Same, from already decoded lines (used for indexed maps). */
+export function attributeLines(code: string, lines: SegmentLines): Map<number, number> {
   const bytes = new Map<number, number>();
   const add = (src: number, n: number) => { if (n > 0) bytes.set(src, (bytes.get(src) ?? 0) + n); };
-
-  // Collect segments per generated line.
-  const lines: Array<number[]> = []; // flat [col, src, col, src, ...]
-  forEachSegment(mappings, (line, col, src) => {
-    (lines[line] ??= []).push(col, src);
-  });
 
   let lineStart = 0;
   let lineIndex = 0;
@@ -70,22 +133,22 @@ export function attributeBytes(code: string, mappings: string): Map<number, numb
     const text = code.slice(lineStart, lineEnd);
     const ascii = !/[^\x00-\x7f]/.test(text);
     const len = (a: number, b: number) => (ascii ? b - a : Buffer.byteLength(text.slice(a, b), 'utf8'));
-    const segs = lines[lineIndex];
-    let lastSrc = UNMAPPED;
-    if (!segs || segs.length === 0) {
-      add(UNMAPPED, len(0, text.length));
-    } else {
-      const firstCol = Math.min(segs[0], text.length);
-      add(UNMAPPED, len(0, firstCol));
-      for (let k = 0; k < segs.length; k += 2) {
-        const from = Math.min(segs[k], text.length);
-        const to = k + 2 < segs.length ? Math.min(segs[k + 2], text.length) : text.length;
-        if (to > from) add(segs[k + 1], len(from, to));
-        lastSrc = segs[k + 1];
-      }
+    // A column in the middle of a surrogate pair moves past it: a character is never split.
+    const snap = (c: number) => (!ascii && c > 0 && c < text.length && (text.charCodeAt(c) & 0xfc00) === 0xdc00 && (text.charCodeAt(c - 1) & 0xfc00) === 0xd800 ? c + 1 : c);
+    const segs = lines[lineIndex] ?? [];
+    // Walk the line once, left to right. A segment that points backwards (only a
+    // broken or hostile map has one) just changes the owner from here on, so
+    // every byte is charged exactly once whatever the map says.
+    let pos = 0;
+    let owner = UNMAPPED;
+    for (let k = 0; k < segs.length; k += 2) {
+      const col = snap(Math.min(segs[k], text.length));
+      if (col > pos) { add(owner, len(pos, col)); pos = col; }
+      owner = segs[k + 1];
     }
+    add(owner, len(pos, text.length));
     if (!hasNewline) break;
-    add(lastSrc, 1); // the '\n' belongs to the code that ended the line
+    add(owner, 1); // the '\n' belongs to the code that ended the line
     lineStart = lineEnd + 1;
     lineIndex++;
   }

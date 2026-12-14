@@ -1,3 +1,4 @@
+import { shellArg } from './core/paths';
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { promises as fs } from 'node:fs';
@@ -36,7 +37,11 @@ export function registerMcp(context: vscode.ExtensionContext, log: vscode.Output
           process.execPath,
           [server, '--root', folder.uri.fsPath],
           // The editor's own runtime runs the server as plain Node: no separate Node install needed.
-          { ELECTRON_RUN_AS_NODE: '1', TRUESIZE_CACHE: vscode.Uri.joinPath(context.globalStorageUri, 'mcp-sizes.json').fsPath },
+          {
+            ELECTRON_RUN_AS_NODE: '1',
+            TRUESIZE_CACHE: vscode.Uri.joinPath(context.globalStorageUri, 'mcp-sizes.json').fsPath,
+            TRUESIZE_STATE: vscode.Uri.joinPath(context.globalStorageUri, 'mcp-snapshots').fsPath,
+          },
           version,
         );
         def.cwd = folder.uri;
@@ -47,11 +52,15 @@ export function registerMcp(context: vscode.ExtensionContext, log: vscode.Output
 
   out.push(vscode.commands.registerCommand('truesize.setupAgents', async () => {
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const node = `node ${JSON.stringify(launcher)}`;
+    // Quoted for the shell it will be pasted into; a path no quoting makes safe gets the JSON form only.
+    const quoted = shellArg(launcher, process.platform === 'win32');
+    const node = quoted ? `node ${quoted}` : undefined;
     const json = JSON.stringify({ mcpServers: { truesize: { command: 'node', args: root ? [launcher, '--root', root] : [launcher] } } }, null, 2);
     const picks: Array<vscode.QuickPickItem & { text: string; how: string }> = [
-      { label: 'Claude Code', description: 'command to run in the project folder', text: `claude mcp add truesize -- ${node}`, how: 'Run it in a terminal, in your project folder.' },
-      { label: 'Codex CLI', description: 'command to run once', text: `codex mcp add truesize -- ${node}`, how: 'Run it in a terminal. Codex starts the server in the folder you open.' },
+      ...(node ? [
+        { label: 'Claude Code', description: 'command to run in the project folder', text: `claude mcp add truesize -- ${node}`, how: 'Run it in a terminal, in your project folder.' },
+        { label: 'Codex CLI', description: 'command to run once', text: `codex mcp add truesize -- ${node}`, how: 'Run it in a terminal. Codex starts the server in the folder you open.' },
+      ] : []),
       { label: 'Cursor, Windsurf and others', description: 'mcpServers JSON for this project', text: json, how: 'Paste it into the agent\'s MCP config (Cursor: .cursor/mcp.json).' },
     ];
     const pick = await vscode.window.showQuickPick(picks, {

@@ -3,7 +3,8 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import * as zlib from 'node:zlib';
-import { attributeBytes, UNMAPPED } from './sourcemap';
+import { attributeLines, decodeLines, flattenSections, UNMAPPED, type MapSection, type SegmentLines } from './sourcemap';
+import { isInside, isPackageName, readInside, realInside, stripQuery } from './paths';
 import { moduleKey, packageFromPath } from './specifier';
 import { Limiter } from './limiter';
 
@@ -12,6 +13,15 @@ const brotli = promisify(zlib.brotliCompress);
 
 export const APP = '(your code)';
 export const UNKNOWN = '(unmapped)';
+
+/** Files bigger than this are skipped with a warning: a hostile or broken build must not exhaust memory. */
+export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_HTML_BYTES = 2 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+/** No bundler writes a source path this long; a longer one is counted but not named. */
+const MAX_SOURCE_CHARS = 4096;
+/** One queue for every project: a workspace with many builds does not multiply the load. */
+const QUEUE = new Limiter(4);
 
 export interface PackageInBuild {
   /** Exact bytes this package occupies in the emitted JavaScript. */
@@ -48,7 +58,10 @@ export interface ChunkReport {
 }
 
 export interface BuildReport {
+  /** The project the build belongs to: paths in the report are relative to it. */
   root: string;
+  /** The trusted folder (workspace folder). Nothing outside it is ever read, whatever a source map says. */
+  boundary: string;
   /** Newest modification time among the analysed files. */
   builtAt: number;
   files: number;
@@ -71,19 +84,26 @@ interface RawMap {
   sourceRoot?: string;
   mappings?: string;
   file?: string;
-  sections?: unknown[];
+  sections?: MapSection[];
+}
+
+export interface AnalyzeOptions {
+  /** Folder that bounds every read. Defaults to `root`. In a monorepo it is the workspace folder, so hoisted node_modules are reachable. */
+  boundary?: string;
 }
 
 /**
  * Builds a per-package report from emitted JS files and their `.map` files.
  * `mapFiles` are absolute paths to `*.js.map` files.
  */
-export async function analyzeBuild(root: string, mapFiles: string[]): Promise<BuildReport> {
+export async function analyzeBuild(root: string, mapFiles: string[], opts: AnalyzeOptions = {}): Promise<BuildReport> {
+  root = path.resolve(root);
+  const boundary = opts.boundary && isInside(opts.boundary, root) ? path.resolve(opts.boundary) : root;
   const report: BuildReport = {
-    root, builtAt: 0, files: 0, total: { minified: 0, gzip: 0, brotli: 0 }, packages: new Map(), modules: new Map(), chunks: [], copies: new Map(), dependents: new Map(), warnings: [],
+    root, boundary, builtAt: 0, files: 0, total: { minified: 0, gzip: 0, brotli: 0 }, packages: new Map(), modules: new Map(), chunks: [], copies: new Map(), dependents: new Map(), warnings: [],
   };
-  const limiter = new Limiter(4);
-  await Promise.all(mapFiles.map((mapFile) => limiter.run(async () => {
+  await Promise.all(mapFiles.map((mapFile) => QUEUE.run(async () => {
+    if (!(await realInside(boundary, mapFile))) return; // never follow a path, or a link, out of the workspace
     try {
       await analyzeOne(mapFile, report);
     } catch (err: any) {
@@ -106,7 +126,7 @@ async function findLoading(report: BuildReport): Promise<void> {
   const dirs = new Set<string>();
   for (const c of report.chunks) {
     let d = path.dirname(path.resolve(report.root, c.file));
-    for (let i = 0; i < 3 && d.startsWith(report.root) && d !== report.root; i++) { dirs.add(d); d = path.dirname(d); }
+    for (let i = 0; i < 3 && isInside(report.root, d) && d !== report.root; i++) { dirs.add(d); d = path.dirname(d); }
   }
   const referenced = new Set<string>();
   let pages = 0;
@@ -114,8 +134,8 @@ async function findLoading(report: BuildReport): Promise<void> {
     let names: string[];
     try { names = await fs.readdir(dir); } catch { continue; }
     for (const name of names.filter((n) => n.endsWith('.html'))) {
-      let htmlText: string;
-      try { htmlText = await fs.readFile(path.join(dir, name), 'utf8'); } catch { continue; }
+      const htmlText = await readInside(report.boundary, path.join(dir, name), MAX_HTML_BYTES);
+      if (htmlText === undefined) continue;
       pages++;
       for (const m of htmlText.matchAll(/(?:src|href)\s*=\s*["']([^"']+\.[cm]?js)(?:[?#][^"']*)?["']/g)) referenced.add(path.basename(m[1]));
     }
@@ -124,7 +144,30 @@ async function findLoading(report: BuildReport): Promise<void> {
   for (const c of report.chunks) c.loading = referenced.has(path.basename(c.file)) ? 'initial' : 'lazy';
 }
 
-/** Packages bundled from more than one install directory (two versions, or the same one twice). */
+/** The manifest of an installed copy, read only when it lies inside the trusted boundary. */
+async function readManifest(report: BuildReport, copy: string): Promise<Record<string, any> | undefined> {
+  const file = path.resolve(report.root, copy, 'package.json');
+  const text = await readInside(report.boundary, file, MAX_MANIFEST_BYTES);
+  if (text === undefined) return undefined;
+  try {
+    const json = JSON.parse(text);
+    return json && typeof json === 'object' ? json : undefined;
+  } catch {
+    return undefined; // not on disk any more
+  }
+}
+
+/** What the page downloads before it can run: the chunks an HTML file loads. Undefined when the build has no HTML. */
+export function firstLoadOf(report: BuildReport): { minified: number; gzip: number; brotli: number } | undefined {
+  if (!report.chunks.some((c) => c.loading)) return undefined;
+  const out = { minified: 0, gzip: 0, brotli: 0 };
+  for (const c of report.chunks) {
+    if (c.loading !== 'initial') continue;
+    out.minified += c.minified; out.gzip += c.gzip; out.brotli += c.brotli;
+  }
+  return out;
+}
+
 /**
  * Why a package is in the build: which bundled packages declare it as a
  * dependency. Read from the package.json of every installed copy that ships.
@@ -139,8 +182,8 @@ async function findDependents(report: BuildReport): Promise<void> {
   const dependents = new Map<string, Set<string>>();
   await Promise.all([...dirs].map(async ([pkg, set]) => {
     for (const dir of set) {
-      let manifest: Record<string, any>;
-      try { manifest = JSON.parse(await fs.readFile(path.resolve(report.root, dir, 'package.json'), 'utf8')); } catch { continue; }
+      const manifest = await readManifest(report, dir);
+      if (!manifest) continue;
       const deps = { ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.peerDependencies };
       for (const dep of Object.keys(deps)) {
         if (dep === pkg || !dirs.has(dep)) continue; // only what actually ships
@@ -151,6 +194,7 @@ async function findDependents(report: BuildReport): Promise<void> {
   for (const [dep, set] of dependents) report.dependents.set(dep, [...set].sort());
 }
 
+/** Packages bundled from more than one install directory (two versions, or the same one twice). */
 async function findCopies(report: BuildReport): Promise<void> {
   const dirs = new Map<string, Set<string>>();
   for (const c of report.chunks) {
@@ -163,11 +207,8 @@ async function findCopies(report: BuildReport): Promise<void> {
     if (set.size < 2) continue;
     const versions = new Map<string, string | undefined>();
     for (const dir of [...set].sort()) {
-      let version: string | undefined;
-      try {
-        version = JSON.parse(await fs.readFile(path.resolve(report.root, dir, 'package.json'), 'utf8')).version;
-      } catch { /* not on disk any more */ }
-      versions.set(dir, version);
+      const version = (await readManifest(report, dir))?.version;
+      versions.set(dir, typeof version === 'string' ? version : undefined);
     }
     report.copies.set(pkg, versions);
   }
@@ -179,10 +220,10 @@ export function resolveSource(root: string, mapFile: string, source: string): { 
   let file: string | undefined;
   if (source.includes('\0')) return { id: source.replace(/\0/g, '') };
   if (/^[a-zA-Z]:[\\/]/.test(source) || source.startsWith('/')) file = path.resolve(source);
-  else if (/^webpack:\/\/[^/]*\//.test(source)) file = path.resolve(root, source.replace(/^webpack:\/\/[^/]*\//, '').replace(/[?#].*$/, ''));
+  else if (/^webpack:\/\/[^/]*\//.test(source)) file = path.resolve(root, stripQuery(source.replace(/^webpack:\/\/[^/]*\//, '')));
   else if (source.startsWith('file://')) file = fileURLToPath(source);
   else if (/^[a-zA-Z][\w+.-]*:/.test(source)) return { id: source };
-  else file = path.resolve(path.dirname(mapFile), source.replace(/[?#].*$/, ''));
+  else file = path.resolve(path.dirname(mapFile), stripQuery(source));
   const rel = path.relative(root, file);
   const id = (rel.startsWith('..') || path.isAbsolute(rel) ? file : rel).replace(/\\/g, '/');
   return { id, file };
@@ -195,16 +236,32 @@ function copyDir(id: string, pkg: string): string | undefined {
 }
 
 async function analyzeOne(mapFile: string, report: BuildReport): Promise<void> {
+  if ((await fs.stat(mapFile)).size > MAX_FILE_BYTES) {
+    report.warnings.push(`${path.basename(mapFile)}: skipped, larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`);
+    return;
+  }
   const map = JSON.parse(await fs.readFile(mapFile, 'utf8')) as RawMap;
-  if (map.sections) { report.warnings.push(`${path.basename(mapFile)}: indexed source maps are not supported yet`); return; }
-  if (typeof map.mappings !== 'string' || !Array.isArray(map.sources)) return;
+  if (!map || typeof map !== 'object') return;
+  let sources: string[];
+  let lines: SegmentLines;
+  if (Array.isArray(map.sections)) {
+    ({ sources, lines } = flattenSections(map.sections));
+  } else if (typeof map.mappings === 'string' && Array.isArray(map.sources)) {
+    sources = map.sources.map((s) => withRoot(map, String(s ?? '')));
+    lines = decodeLines(map.mappings);
+  } else {
+    return;
+  }
 
   const jsFile = mapFile.endsWith('.map') ? mapFile.slice(0, -4) : path.resolve(path.dirname(mapFile), map.file ?? '');
   if (!/\.[cm]?js$/.test(jsFile)) return; // CSS maps etc.
   let code: string;
   let mtime: number;
   try {
-    [code, mtime] = await Promise.all([fs.readFile(jsFile, 'utf8'), fs.stat(jsFile).then((s) => s.mtimeMs)]);
+    if (!(await realInside(report.boundary, jsFile))) return;
+    const stat = await fs.stat(jsFile);
+    if (stat.size > MAX_FILE_BYTES) { report.warnings.push(`${path.basename(jsFile)}: skipped, larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`); return; }
+    [code, mtime] = [await fs.readFile(jsFile, 'utf8'), stat.mtimeMs];
   } catch {
     return; // stale map without its file
   }
@@ -217,20 +274,26 @@ async function analyzeOne(mapFile: string, report: BuildReport): Promise<void> {
   const gzRatio = buf.length ? gz.length / buf.length : 0;
   const brRatio = buf.length ? br.length / buf.length : 0;
 
-  const bySource = attributeBytes(code, map.mappings);
+  const bySource = attributeLines(code, lines);
   const chunk = path.relative(report.root, jsFile).replace(/\\/g, '/');
   const perPkg = new Map<string, number>();
   const modules: ModuleInChunk[] = [];
   for (const [src, bytes] of bySource) {
-    const source = src === UNMAPPED ? '' : withRoot(map, map.sources[src] ?? '');
-    const pkg = src === UNMAPPED ? UNKNOWN : packageFromPath(source) ?? APP;
+    const raw = src === UNMAPPED ? '' : sources[src] ?? '';
+    const named = packageFromPath(raw);
+    // A source no bundler writes (absurdly long, or under a "package" whose name cannot be one) is
+    // counted with the bundler's own output: its text is never shown, resolved or handed to an agent.
+    const unmapped = src === UNMAPPED || raw.length > MAX_SOURCE_CHARS || (named !== null && !isPackageName(named));
+    const source = unmapped ? '' : raw;
+    const pkg = unmapped ? UNKNOWN : named ?? APP;
     const key = moduleKey(source);
     if (key && bytes > 0) report.modules.set(key, (report.modules.get(key) ?? 0) + bytes);
     perPkg.set(pkg, (perPkg.get(pkg) ?? 0) + bytes);
     if (bytes <= 0) continue;
-    if (src === UNMAPPED) { modules.push({ id: UNKNOWN, pkg, bytes }); continue; }
+    if (unmapped) { modules.push({ id: UNKNOWN, pkg, bytes }); continue; }
     const { id, file } = resolveSource(report.root, mapFile, source);
-    modules.push({ id, file, pkg, bytes, copy: pkg === APP ? undefined : copyDir(id, pkg) });
+    // A source outside the workspace keeps its name for display, but is never opened or read.
+    modules.push({ id, file: file && isInside(report.boundary, file) ? file : undefined, pkg, bytes, copy: pkg === APP ? undefined : copyDir(id, pkg) });
   }
   modules.sort((a, b) => b.bytes - a.bytes);
   report.chunks.push({ file: chunk, minified: buf.length, gzip: gz.length, brotli: br.length, modules });

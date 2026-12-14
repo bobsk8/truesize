@@ -1,22 +1,25 @@
 import * as vscode from 'vscode';
-import { APP, UNKNOWN, type BuildReport } from './core/buildReport';
-import { buildExplorer } from './core/explorer';
+import { randomBytes } from 'node:crypto';
+import { APP, UNKNOWN } from './core/buildReport';
+import { buildExplorer, type ExplorerData } from './core/explorer';
+import { parseMessage } from './core/messages';
+import * as path from 'node:path';
+import { realInside } from './core/paths';
 import type { PackageResolver } from './core/resolve';
-import { indexImporters, type Importer } from './core/project';
-import type { BuildWatcher } from './buildWatcher';
-
-const SOURCE_GLOB = '**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,vue,svelte,astro}';
-const SOURCE_EXCLUDE = '{**/node_modules/**,**/dist/**,**/build/**,**/out/**,**/.next/**,**/.output/**,**/.svelte-kit/**,**/coverage/**}';
+import { findSourceFiles, indexImporters, type Importer } from './core/project';
+import { reportMarkdown } from './core/reportText';
+import type { BuildWatcher, ProjectBuild } from './buildWatcher';
 
 /**
- * The Build Explorer: a webview with a zoomable treemap of the real build.
+ * The Build Explorer: a webview with the real build as a map, rings or a list.
  * One panel at a time; it follows rebuilds live.
  */
 export class ExplorerPanel implements vscode.Disposable {
   private static current: ExplorerPanel | undefined;
   private readonly disposables: vscode.Disposable[] = [];
-  private report: BuildReport | undefined;
-  /** Who imports which package, per workspace root. Rebuilt lazily after edits. */
+  /** Root of the project on screen. */
+  private root: string | undefined;
+  /** Who imports which package in the project on screen. Rebuilt lazily after edits. */
   private importIndex: Promise<Map<string, Importer[]>> | undefined;
 
   static show(extensionUri: vscode.Uri, build: BuildWatcher, resolver: PackageResolver): void {
@@ -34,6 +37,15 @@ export class ExplorerPanel implements vscode.Disposable {
     ExplorerPanel.current = new ExplorerPanel(panel, extensionUri, build, resolver);
   }
 
+  /** Markdown report of the project on screen, else of the active editor's project. */
+  static async report(build: BuildWatcher, resolver: PackageResolver): Promise<string | undefined> {
+    const active = vscode.window.activeTextEditor?.document.uri;
+    const project = (ExplorerPanel.current?.root ? build.project(ExplorerPanel.current.root) : undefined)
+      ?? (active?.scheme === 'file' ? build.projectFor(active.fsPath) : undefined)
+      ?? build.allProjects()[0];
+    return project ? reportMarkdown(await explorerData(project, resolver)) : undefined;
+  }
+
   private constructor(
     private readonly panel: vscode.WebviewPanel,
     extensionUri: vscode.Uri,
@@ -41,56 +53,63 @@ export class ExplorerPanel implements vscode.Disposable {
     private readonly resolver: PackageResolver,
   ) {
     panel.webview.html = html(panel.webview, extensionUri);
+    const stale = () => { this.importIndex = undefined; };
     this.disposables.push(
       panel.onDidDispose(() => this.dispose()),
       panel.webview.onDidReceiveMessage((m) => void this.onMessage(m)),
       build.onDidChange(() => void this.update()),
-      vscode.workspace.onDidSaveTextDocument(() => { this.importIndex = undefined; }),
-      vscode.workspace.onDidCreateFiles(() => { this.importIndex = undefined; }),
-      vscode.workspace.onDidDeleteFiles(() => { this.importIndex = undefined; }),
+      vscode.workspace.onDidSaveTextDocument(stale),
+      vscode.workspace.onDidCreateFiles(stale),
+      vscode.workspace.onDidDeleteFiles(stale),
     );
   }
 
-  /** The report for the active editor's folder, else the first one. */
-  private pickReport(): BuildReport | undefined {
+  /** The project to show: the one picked, else the active editor's, else the first. */
+  private pick(): ProjectBuild | undefined {
+    const kept = this.root ? this.build.project(this.root) : undefined;
+    if (kept) return kept;
     const active = vscode.window.activeTextEditor?.document.uri;
-    return (active?.scheme === 'file' ? this.build.reportFor(active.fsPath) : undefined) ?? this.report ?? this.build.allReports()[0];
+    return (active?.scheme === 'file' ? this.build.projectFor(active.fsPath) : undefined) ?? this.build.allProjects()[0];
   }
 
   private async update(): Promise<void> {
-    const prev = this.report;
-    this.report = this.pickReport();
-    if (prev && this.report && prev.root !== this.report.root) this.importIndex = undefined;
-    const report = this.report;
-    if (!report || !report.files) { void this.panel.webview.postMessage({ type: 'empty' }); return; }
-    // Versions of the main installed copy of every package, resolved from the project root.
-    const versions = new Map<string, string>();
-    await Promise.all([...report.packages.keys()].filter((p) => p !== APP && p !== UNKNOWN).map(async (p) => {
-      const info = await this.resolver.resolve(report.root, p);
-      if (info) versions.set(p, info.version);
-    }));
-    const data = buildExplorer(report, (p) => versions.get(p));
-    void this.panel.webview.postMessage({ type: 'data', data });
+    const project = this.pick();
+    if (project?.root !== this.root) this.importIndex = undefined;
+    this.root = project?.root;
+    if (!project) { void this.panel.webview.postMessage({ type: 'empty' }); return; }
+    const data = await explorerData(project, this.resolver);
+    const all = this.build.allProjects();
+    // The project picker only exists when there is something to pick.
+    const projects = all.length > 1 ? all.map((p) => ({ root: p.root, name: p.name })) : undefined;
+    void this.panel.webview.postMessage({ type: 'data', data, projects });
   }
 
-  private async onMessage(m: any): Promise<void> {
-    switch (m?.type) {
+  private async onMessage(raw: unknown): Promise<void> {
+    const m = parseMessage(raw);
+    if (!m) return;
+    switch (m.type) {
       case 'ready': await this.update(); break;
       case 'rescan': await this.build.rescanAll(); await this.update(); break;
+      case 'copy': await vscode.commands.executeCommand('truesize.copyReport'); break;
+      case 'budget': await vscode.commands.executeCommand('truesize.setBudget'); break;
+      case 'project':
+        // Only a project we know about can be picked.
+        if (this.build.project(m.root)) { this.root = m.root; this.importIndex = undefined; await this.update(); }
+        break;
       case 'open': {
-        if (typeof m.file !== 'string') return;
-        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(m.file));
-        const line = typeof m.line === 'number' ? m.line : 0;
-        const pos = new vscode.Position(line, 0);
-        await vscode.window.showTextDocument(doc, {
-          viewColumn: vscode.ViewColumn.Beside,
-          preview: true,
-          selection: new vscode.Range(pos, pos),
-        });
+        const project = this.root ? this.build.project(this.root) : undefined;
+        // Paths shown in the explorer come from source maps: open only what lies inside the workspace folder.
+        if (!project || !path.isAbsolute(m.file) || !(await realInside(project.report.boundary, m.file))) return;
+        try {
+          const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(m.file));
+          const pos = new vscode.Position(Math.min(m.line, Math.max(0, doc.lineCount - 1)), 0);
+          await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true, selection: new vscode.Range(pos, pos) });
+        } catch {
+          vscode.window.setStatusBarMessage('TrueSize: that file is no longer on disk', 4000);
+        }
         break;
       }
       case 'importers': {
-        if (typeof m.pkg !== 'string') return;
         const index = await this.importers();
         void this.panel.webview.postMessage({ type: 'importers', pkg: m.pkg, list: index.get(m.pkg) ?? [] });
         break;
@@ -101,12 +120,8 @@ export class ExplorerPanel implements vscode.Disposable {
   /** Index of every bare import in the project's source, by package. */
   private importers(): Promise<Map<string, Importer[]>> {
     if (this.importIndex) return this.importIndex;
-    const root = this.report?.root;
-    this.importIndex = (async () => {
-      if (!root) return new Map<string, Importer[]>();
-      const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, SOURCE_GLOB), SOURCE_EXCLUDE, 4000);
-      return indexImporters(root, uris.map((u) => u.fsPath));
-    })();
+    const root = this.root;
+    this.importIndex = (async () => (root ? indexImporters(root, await findSourceFiles(root)) : new Map<string, Importer[]>()))();
     return this.importIndex;
   }
 
@@ -117,8 +132,20 @@ export class ExplorerPanel implements vscode.Disposable {
   }
 }
 
-function html(webview: vscode.Webview, extensionUri: vscode.Uri): string {
-  const nonce = Array.from({ length: 32 }, () => Math.floor(Math.random() * 36).toString(36)).join('');
+/** Explorer data for a project, with the installed version of every package. */
+export async function explorerData(project: ProjectBuild, resolver: PackageResolver): Promise<ExplorerData> {
+  const { report } = project;
+  const versions = new Map<string, string>();
+  await Promise.all([...report.packages.keys()].filter((p) => p !== APP && p !== UNKNOWN).map(async (p) => {
+    const info = await resolver.resolve(report.root, p);
+    if (info) versions.set(p, info.version);
+  }));
+  return buildExplorer(report, { versionOf: (p) => versions.get(p), name: project.name, previous: project.previous, budget: project.budget });
+}
+
+/** The webview page: no inline code or styles, scripts only with this page's nonce. */
+export function html(webview: Pick<vscode.Webview, 'cspSource' | 'asWebviewUri'>, extensionUri: vscode.Uri): string {
+  const nonce = randomBytes(18).toString('base64');
   const asset = (f: string) => webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'out', 'webview', f));
   return `<!DOCTYPE html>
 <html lang="en">
