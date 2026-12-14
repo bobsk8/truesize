@@ -22,10 +22,11 @@ export async function run(): Promise<void> {
   await vscode.window.showTextDocument(doc);
 
   // In the build: exact number from source maps, plus the per-import estimate.
-  const shaky = await hoverAt(doc, `'shaky'`, (t) => t.includes('In your build') && t.includes('This import alone'));
+  const shaky = await hoverAt(doc, `'shaky'`, (t) => t.includes('In your build') && t.includes('Adds to your build'));
   assert.match(shaky, /\*\*shaky\*\*&nbsp;`1\.2\.3`/);
   assert.match(shaky.replace(/&nbsp;/g, ''), /\| \$\(pass-filled\) In your build \| [\d.]+ k?B \| \*\*[\d.]+ k?B\*\* \|/);
   assert.match(shaky, /This import alone/);
+  assert.match(shaky, /Adds to your build/);
 
   // Not in the build: falls back to the estimate.
   const blob = await hoverAt(doc, `'blob'`, (t) => t.includes('| Estimate'));

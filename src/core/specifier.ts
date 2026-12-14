@@ -48,3 +48,17 @@ export function packageFromPath(path: string): string | null {
   if (rest[0].startsWith('@')) return rest[1] ? `${rest[0]}/${rest[1]}` : null;
   return rest[0];
 }
+
+/**
+ * Install-independent identity of a package module: the path after the last
+ * `node_modules/`, e.g. `lodash/debounce.js`. Lets an estimate and a real build
+ * be compared module by module, whatever the package manager or bundler.
+ * Returns null for first-party code.
+ */
+export function moduleKey(path: string): string | null {
+  const p = path.replace(/\\/g, '/').replace(/[?#].*$/, '');
+  const idx = p.lastIndexOf('node_modules/');
+  if (idx < 0) return null;
+  const key = p.slice(idx + 'node_modules/'.length);
+  return key && !key.startsWith('.') ? key : null;
+}

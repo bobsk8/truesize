@@ -1,4 +1,4 @@
-// Open this file: imports in the build show ✓ (exact), the rest are estimates.
+// ✓ = already in your build (exact) · +X = what this import adds to it. Ctrl+. on lodash: lighter swap.
 import { debounce } from 'lodash';
 import { debounce as d2 } from 'lodash-es';
 import dayjs from 'dayjs';

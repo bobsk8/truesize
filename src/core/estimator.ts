@@ -2,16 +2,18 @@ import * as esbuild from 'esbuild';
 import { promisify } from 'node:util';
 import * as zlib from 'node:zlib';
 import { builtinModules } from 'node:module';
+import { readFileSync } from 'node:fs';
+import * as nodePath from 'node:path';
 import type { ImportRef } from './scanImports';
 import { Limiter, withTimeout } from './limiter';
-import { packageFromPath } from './specifier';
+import { moduleKey, packageFromPath } from './specifier';
 
 const gzip = promisify(zlib.gzip);
 const brotli = promisify(zlib.brotliCompress);
 const BUILTINS = new Set(builtinModules);
 
 /** Bump when the measuring method changes, so cached numbers are recomputed. */
-export const ENGINE_VERSION = 1;
+export const ENGINE_VERSION = 3;
 
 export type Platform = 'browser' | 'node';
 
@@ -25,6 +27,8 @@ export interface Measurement extends Sizes {
   platform: Platform;
   /** Biggest contributors to the output, by package (the measured package included). */
   composition: Array<{ pkg: string; bytes: number }>;
+  /** Bytes per package module (see `moduleKey`), to compare against what a build already ships. */
+  modules: Record<string, number>;
 }
 
 export type EstimateResult =
@@ -154,6 +158,7 @@ export class Estimator {
           brotli: Math.round(br.length * share),
           platform,
           composition: parts,
+          modules: modulesOf(result.metafile!),
         },
       };
     } catch (err: any) {
@@ -178,4 +183,35 @@ function composition(meta: esbuild.Metafile, self: string): Array<{ pkg: string;
     }
   }
   return [...byPkg].map(([pkg, bytes]) => ({ pkg, bytes })).sort((a, b) => b.bytes - a.bytes);
+}
+
+function modulesOf(meta: esbuild.Metafile): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const o of Object.values(meta.outputs)) {
+    for (const [file, info] of Object.entries(o.inputs)) {
+      const key = moduleKey(file);
+      // A barrel file has no code of its own: what esbuild charges to it is the
+      // namespace object it generates, which other bundlers emit unmapped. Leave
+      // it out so module-by-module comparison with a real build stays fair.
+      if (key && info.bytesInOutput > 0 && !isBarrel(file)) out[key] = (out[key] ?? 0) + info.bytesInOutput;
+    }
+  }
+  return out;
+}
+
+const REEXPORT = /\b(?:import|export)\b[^;'"]*?\bfrom\s*(['"])[^'"]*\1\s*;?|\bexport\s*\{[^}]*\}\s*;?|\bimport\s*(['"])[^'"]*\2\s*;?/g;
+
+/** True for a module made only of imports and re-exports (`export * from './x.js'`). */
+export function isBarrelSource(code: string): boolean {
+  const rest = code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').replace(REEXPORT, '');
+  return /^[\s;]*$/.test(rest) && code.trim().length > 0;
+}
+
+function isBarrel(file: string): boolean {
+  try {
+    const code = readFileSync(nodePath.resolve(file), 'utf8');
+    return code.length < 20_000 && isBarrelSource(code);
+  } catch {
+    return false;
+  }
 }

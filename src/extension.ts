@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { ALTERNATIVES } from './core/alternatives';
 import { APP, UNKNOWN } from './core/buildReport';
 import { SizeCache } from './core/cache';
-import { Engine, shownSize, type EngineSettings, type Item, type Metric } from './core/engine';
+import { Engine, shownSize, type EngineSettings, type Item, type Metric, type SwapOffer } from './core/engine';
 import { formatAge, formatBytes } from './core/format';
 import { alignColumns, visualWidth } from './core/layout';
 import { BuildWatcher } from './buildWatcher';
@@ -98,14 +98,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         : bytes < settings.warnBytes / 10 ? 'light' : 'normal';
   const isOverBudget = (l: Level) => l === 'warn' || l === 'error';
 
+  /** Bytes this import adds to the build, when there is a build to compare with. */
+  const addedBytes = (item: Item): number | undefined =>
+    item.state.kind === 'sized' && item.state.added ? item.state.added[settings.metric] : undefined;
+  /** '+3 kB', or '~+3 kB' when the overlap with the build can only be bounded. */
+  const plus = (item: Item, bytes: number) =>
+    `${item.state.kind === 'sized' && item.state.added?.approx ? '~' : ''}+${formatBytes(bytes)}`;
+  /** The number that decides the color: what the import adds if known, else what it weighs. */
+  const weightOf = (item: Item): number => addedBytes(item) ?? shownSize(item.state, settings.metric)?.bytes ?? 0;
+
   const label = (item: Item): string | undefined => {
     if (item.state.kind === 'type-only') return '\u00a0\u00a00 B · type';
     if (item.state.kind === 'missing') return '\u00a0\u00a0not installed';
     if (item.state.kind === 'pending') return '\u00a0\u00a0…';
     const size = shownSize(item.state, settings.metric);
     if (!size) return undefined;
-    // Estimates get a blank where the ✓ goes, so all the numbers start in the same column.
-    return `${size.exact ? '✓ ' : '\u00a0\u00a0'}${formatBytes(size.bytes)}`;
+    const added = addedBytes(item);
+    // In the build: what it weighs there, and what this import adds on top (usually nothing).
+    if (size.exact) return `✓ ${formatBytes(size.bytes)}${added === undefined ? '' : ` · ${plus(item, added)}`}`;
+    // Not in the build yet: what importing it would add.
+    if (added !== undefined) return `\u00a0${plus(item, added)}`;
+    // No build to compare with: a blank where the ✓ goes keeps the numbers in one column.
+    return `\u00a0\u00a0${formatBytes(size.bytes)}`;
   };
 
   function render(doc: vscode.TextDocument): void {
@@ -123,7 +137,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     for (const [line, lineItems] of byLine) {
       const texts = lineItems.map(label).filter(Boolean) as string[];
       if (!texts.length) continue;
-      const worst = Math.max(...lineItems.map((i) => shownSize(i.state, settings.metric)?.bytes ?? 0));
+      const worst = Math.max(...lineItems.map(weightOf));
       rows.push({ line, text: texts.join('  ·  '), level: levelFor(worst), width: visualWidth(doc.lineAt(line).text, tabSize) });
     }
     // Line the labels up in a column, like a table: easier to scan and compare.
@@ -157,29 +171,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   function renderStatus(doc: vscode.TextDocument, items: Item[]): void {
     // Each package counted once, at its biggest usage in this file.
-    const perPkg = new Map<string, { bytes: number; exact: boolean }>();
+    const perPkg = new Map<string, { bytes: number; exact: boolean; added?: number }>();
     for (const it of items) {
       const s = shownSize(it.state, settings.metric);
       if (!s || it.state.kind === 'type-only') continue;
       const prev = perPkg.get(it.pkg);
-      if (!prev || s.bytes > prev.bytes) perPkg.set(it.pkg, s);
+      const added = addedBytes(it);
+      if (!prev || s.bytes > prev.bytes) perPkg.set(it.pkg, { ...s, added: Math.max(added ?? 0, prev?.added ?? 0) });
+      else if (added !== undefined) prev.added = Math.max(prev.added ?? 0, added);
     }
     if (!settings.enabled || !perPkg.size) { status.hide(); return; }
     const unit = METRIC_LABEL[settings.metric];
     const total = [...perPkg.values()].reduce((a, s) => a + s.bytes, 0);
     const allExact = [...perPkg.values()].every((s) => s.exact);
-    const level = levelFor(total);
-    status.text = `$(package) ${allExact ? '✓ ' : ''}${formatBytes(total)}`;
+    const report = build.reportFor(doc.uri.fsPath);
+    const addedTotal = report ? [...perPkg.values()].reduce((a, s) => a + (s.added ?? 0), 0) : undefined;
+    const level = levelFor(addedTotal ?? total);
+    status.text = `$(package) ${allExact ? '✓ ' : ''}${formatBytes(total)}${addedTotal === undefined ? '' : ` · +${formatBytes(addedTotal)}`}`;
     // Far over budget: the status bar item itself turns into a warning, so it is noticed without being noisy.
     status.backgroundColor = level === 'error' ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
 
     const rows = [...perPkg].sort((x, y) => y[1].bytes - x[1].bytes);
     const shown = rows.slice(0, 6);
     const pad = '&nbsp;&nbsp;&nbsp;';
-    let md = `$(package) **Imports in this file**${pad}**${formatBytes(total)}** ${unit}\n\n| | |\n|:--|--:|\n`;
-    for (const [pkg, s] of shown) md += `| ${s.exact ? '$(pass-filled) ' : ''}${pkg}${pad} | ${pad}${formatBytes(s.bytes)} |\n`;
-    if (rows.length > shown.length) md += `| +${rows.length - shown.length} more | |\n`;
-    const report = build.reportFor(doc.uri.fsPath);
+    let md = `$(package) **Imports in this file**${pad}**${formatBytes(total)}** ${unit}`;
+    if (addedTotal !== undefined) md += `${pad}adds **+${formatBytes(addedTotal)}** to your build`;
+    md += addedTotal === undefined ? '\n\n| | weighs |\n|:--|--:|\n' : '\n\n| | weighs | adds |\n|:--|--:|--:|\n';
+    for (const [pkg, s] of shown) {
+      md += `| ${s.exact ? '$(pass-filled) ' : ''}${pkg}${pad} | ${pad}${formatBytes(s.bytes)} |`;
+      md += addedTotal === undefined ? '\n' : ` ${pad}+${formatBytes(s.added ?? 0)} |\n`;
+    }
+    if (rows.length > shown.length) md += `| +${rows.length - shown.length} more | |${addedTotal === undefined ? '' : ' |'}\n`;
     md += report
       ? `\n$(pass-filled) Whole build: **${formatBytes(report.total[settings.metric])}** ${unit} · ${report.files} file(s) · built ${formatAge(Date.now() - report.builtAt)}`
       : '\nNo build with source maps yet: numbers are local estimates.';
@@ -193,15 +215,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // ---------- hover ----------
 
   const hover = vscode.languages.registerHoverProvider(LANGUAGES.map((language) => ({ language, scheme: 'file' })), {
-    provideHover(doc, pos) {
-      const offset = doc.offsetAt(pos);
-      const item = (itemsByDoc.get(doc.uri.toString()) ?? []).find((i) => offset >= i.ref.start && offset <= i.ref.end);
+    async provideHover(doc, pos) {
+      const item = itemAt(doc, doc.offsetAt(pos));
       if (!item) return undefined;
-      return new vscode.Hover(hoverText(item), new vscode.Range(doc.positionAt(item.ref.start), doc.positionAt(item.ref.end)));
+      const offer = await engine.swap(doc.uri.fsPath, doc.getText(), item, settings, false);
+      return new vscode.Hover(hoverText(item, offer), new vscode.Range(doc.positionAt(item.ref.start), doc.positionAt(item.ref.end)));
     },
   });
 
-  function hoverText(item: Item): vscode.MarkdownString {
+  function itemAt(doc: vscode.TextDocument, offset: number): Item | undefined {
+    return (itemsByDoc.get(doc.uri.toString()) ?? []).find((i) => offset >= i.ref.start && offset <= i.ref.end);
+  }
+
+  function hoverText(item: Item, offer?: SwapOffer): vscode.MarkdownString {
     const md = new vscode.MarkdownString(undefined, true);
     const m = settings.metric;
     md.appendMarkdown(`$(package) **${item.pkg}**${item.info ? `&nbsp;\`${item.info.version}\`` : ''}&nbsp;&nbsp;[npm](https://www.npmjs.com/package/${item.pkg})\n\n`);
@@ -219,11 +245,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     md.appendMarkdown(`| | ${head.join(' | ')} |\n|:--|--:|--:|--:|\n`);
     if (st.build) md.appendMarkdown(`| $(pass-filled) In your build${pad} | ${cols.map((k) => cell(st.build!, k)).join(' | ')} |\n`);
     if (st.estimate) md.appendMarkdown(`| ${st.build ? 'This import alone' : 'Estimate'}${pad} | ${cols.map((k) => cell(st.estimate!, k)).join(' | ')} |\n`);
+    if (st.added) md.appendMarkdown(`| **Adds to your build**${pad} | ${cols.map((k) => `${pad}+${formatBytes(st.added![k])}`).join(' | ')} |\n`);
 
     const notes: string[] = [];
     if (st.build) {
       notes.push(`exact, from source maps, built ${formatAge(Date.now() - st.build.builtAt)}`);
       if (st.build.chunks.length > 1) notes.push(`split across ${st.build.chunks.length} files`);
+    }
+    if (st.added) {
+      if (st.added.approx) notes.push('at least: your build uses other parts of the same files');
+      notes.push(st.added[m] === 0 ? 'everything it needs is already in your build'
+        : st.build ? 'part of it is new to your build' : 'not in your build yet');
     }
     if (st.estimate?.platform === 'node') notes.push('estimate measured for Node');
     const parts = st.estimate?.composition.filter((c) => c.bytes > 0) ?? [];
@@ -232,11 +264,41 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       notes.push(`made of ${parts.slice(0, 3).map((c) => `${c.pkg} ${Math.round((c.bytes / total) * 100)}%`).join(', ')}`);
     }
     if (notes.length) md.appendMarkdown(`\n<small>${notes.join(' · ')}</small>\n\n`);
-    const alt = ALTERNATIVES[item.pkg];
-    if (alt) md.appendMarkdown(`\n$(lightbulb) Lighter: ${alt}`);
+    if (offer) {
+      const saved = offer.before[m] - offer.after[m];
+      md.appendMarkdown(`\n$(lightbulb) Use **${offer.to}**: ${formatBytes(offer.after[m])} instead of ${formatBytes(offer.before[m])}, **−${formatBytes(saved)}** ${METRIC_LABEL[m]}. Quick Fix: \`Ctrl+.\``);
+    } else {
+      const alt = ALTERNATIVES[item.pkg];
+      if (alt) md.appendMarkdown(`\n$(lightbulb) Lighter: ${alt}`);
+    }
     md.supportHtml = true;
     return md;
   }
+
+  // ---------- quick fix ----------
+
+  const quickFix = vscode.languages.registerCodeActionsProvider(
+    LANGUAGES.map((language) => ({ language, scheme: 'file' })),
+    {
+      async provideCodeActions(doc, range) {
+        const item = itemAt(doc, doc.offsetAt(range.start)) ?? itemAt(doc, doc.offsetAt(range.end));
+        if (!item) return [];
+        const offer = await engine.swap(doc.uri.fsPath, doc.getText(), item, settings);
+        if (!offer) return [];
+        const m = settings.metric;
+        const saved = offer.before[m] - offer.after[m];
+        const action = new vscode.CodeAction(
+          `Use ${offer.to} instead (−${formatBytes(saved)} ${METRIC_LABEL[m]}, measured)`,
+          vscode.CodeActionKind.QuickFix,
+        );
+        action.isPreferred = true;
+        action.edit = new vscode.WorkspaceEdit();
+        action.edit.replace(doc.uri, new vscode.Range(doc.positionAt(offer.start), doc.positionAt(offer.end)), offer.statement);
+        return [action];
+      },
+    },
+    { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] },
+  );
 
   // ---------- commands ----------
 
@@ -288,7 +350,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   lockfiles.onDidChange(onInstall); lockfiles.onDidCreate(onInstall);
 
   context.subscriptions.push(
-    log, build, diagnostics, status, hover, lockfiles, ...commands, ...Object.values(decorations),
+    log, build, diagnostics, status, hover, quickFix, lockfiles, ...commands, ...Object.values(decorations),
     build.onDidChange(refreshVisible),
     vscode.window.onDidChangeVisibleTextEditors(refreshVisible),
     vscode.window.onDidChangeActiveTextEditor((e) => { if (e) render(e.document); else status.hide(); }),

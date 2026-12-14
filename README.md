@@ -1,12 +1,16 @@
 # TrueSize — Import Cost from your real build
 
-See what every import costs, right next to it. Exact numbers from your own build, instant estimates before you build. No network. No CPU spikes.
+See what every import **adds to your app**, right next to it. TrueSize reads your real build, so it knows what you already ship: importing a package your app already bundles costs nothing, and it says so.
 
 ```js
-import { debounce } from 'lodash';      ✓ 26 kB
-import dayjs from 'dayjs';              3.1 kB
-import type { User } from './types';    0 B · type
+import { debounce } from 'lodash';              ✓ 23 kB · +0 B   // already in your build
+import { createRoot } from 'react-dom/client';    +66 kB          // new: what it adds
+import type { User } from './types';              0 B · type
 ```
+
+And when there is a drop-in lighter package, one Quick Fix swaps it, with the saving **measured**, not guessed:
+
+![Quick Fix: use lodash-es instead, measured saving](resources/quickfix.jpg)
 
 ![Inline sizes and the hover table](resources/hover.jpg)
 
@@ -24,6 +28,8 @@ Total for the open file, the heaviest imports and your whole build at a glance. 
 | Accuracy vs. a real Vite build | not published | **1.8 % mean error** on 10 popular packages ([benchmark](#accuracy)) |
 | CPU | known to pin the CPU | measured in the background, at most 2 at a time, with timeouts and a persistent cache |
 | Network | none | none: nothing leaves your machine, so private packages work too |
+| What a new import really costs | the package's full size, every time | **what it adds to your build**: +0 B when you already ship it |
+| Lighter alternative | none | **one-click Quick Fix** with the saving measured on your machine |
 | Type-only imports | measured as if they were code | shown as **0 B** |
 
 ## How it works
@@ -42,7 +48,8 @@ TrueSize watches the output folders and updates as soon as a build finishes. It 
 
 ## What you get
 
-- **Inline size** for every import, `require` and dynamic `import()`. It turns yellow or red above your thresholds.
+- **Inline size** for every import, `require` and dynamic `import()`: `✓` with the exact figure when it is in your build, and `+X` for what the import adds to it. Colors follow what it adds: already-shipped imports stay quiet, new heavy ones turn yellow or red.
+- **Quick Fix** (`Ctrl+.`) for drop-in lighter packages (`lodash` → `lodash-es`, `classnames` → `clsx`, `deep-equal` → `dequal`), offered only when the replacement is installed and measured lighter.
 - **Hover** with the exact build figure, this import's own cost (min / gzip / brotli), what the package is made of, and a lighter option for well-known heavy packages.
 - **Status bar** with the total for the current file. Click it for the heaviest packages in your build.
 - **Problems panel** (optional) for imports over budget.
