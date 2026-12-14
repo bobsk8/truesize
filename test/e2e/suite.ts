@@ -44,8 +44,12 @@ export async function run(): Promise<void> {
     assert.ok(all.includes(c), `missing command ${c}`);
   }
 
-  // The Build Explorer opens as a webview tab.
-  await vscode.commands.executeCommand('truesize.showBuild');
+  // The side bar view exists and opens.
+  await vscode.commands.executeCommand('workbench.view.extension.truesize');
+  await vscode.commands.executeCommand('truesize.build.focus');
+
+  // The Build Explorer opens as a webview tab, even when asked for a project it does not know.
+  await vscode.commands.executeCommand('truesize.showBuild', '/not/a/project');
   const open = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).some((t) => t.label === 'Build Explorer' && t.input instanceof vscode.TabInputWebview);
   for (let i = 0; i < 50 && !open(); i++) await new Promise((r) => setTimeout(r, 100));
   assert.ok(open(), `Build Explorer tab not open: ${vscode.window.tabGroups.all.flatMap((g) => g.tabs).map((t) => t.label).join(', ')}`);

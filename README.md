@@ -12,9 +12,28 @@ One number per import. Everything is measured on your machine: no network, no te
 
 ![Inline sizes and the hover table](resources/hover.jpg)
 
+## Quick start
+
+1. **Open a JavaScript or TypeScript file.** Sizes show up next to its imports.
+2. **Build your app with source maps** (Vite: `build: { sourcemap: true }`). TrueSize finds the build by itself and the numbers become exact: `✓`.
+3. **Click the TrueSize icon** in the activity bar, on the left. It shows your whole build, and opens the Build Explorer.
+
+## Side bar
+
+The TrueSize icon on the left shows what your build ships, without opening a file:
+
+![TrueSize side bar](resources/sidebar.jpg)
+
+- **Open Build Explorer** at the top, and in the view's title bar. Any row opens it too.
+- **Total** and **First load** (what the page downloads before it runs).
+- **Since last build** and **over budget** appear only when there is something to say.
+- **Biggest packages** first. Hover one for its share of the build.
+
+No build yet? The side bar says how to make one.
+
 ## Build Explorer
 
-Click the size in the status bar (or run **TrueSize: Open Build Explorer**) to see your real build, byte for byte from its source maps.
+Click the TrueSize icon on the left, or the size in the status bar (or run **TrueSize: Open Build Explorer**), to see your real build, byte for byte from its source maps.
 
 ![Build Explorer](resources/explorer.png)
 
@@ -100,6 +119,7 @@ TrueSize watches the output folders and updates as soon as a build finishes. Whe
 
 - **Inline size** for every import, `require` and dynamic `import()`: `✓` with the exact figure when it is in your build, `+X` for what the import adds to it. One number per line; its color follows that number.
 - **Hover** with the exact build figure, this import's own cost (min / gzip / brotli), and what the package is made of.
+- **Side bar** with your build at a glance and one click to the Build Explorer.
 - **Status bar** with the total for the current file. Click it for the heaviest packages in your build.
 - **Problems panel** (optional) for imports over budget.
 

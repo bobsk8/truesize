@@ -22,8 +22,11 @@ export class ExplorerPanel implements vscode.Disposable {
   /** Who imports which package in the project on screen. Rebuilt lazily after edits. */
   private importIndex: Promise<Map<string, Importer[]>> | undefined;
 
-  static show(extensionUri: vscode.Uri, build: BuildWatcher, resolver: PackageResolver): void {
+  /** Opens the explorer, or brings it forward. `root` picks the project, when it is one we know. */
+  static show(extensionUri: vscode.Uri, build: BuildWatcher, resolver: PackageResolver, root?: unknown): void {
+    const known = typeof root === 'string' && build.project(root) ? root : undefined;
     if (ExplorerPanel.current) {
+      if (known) ExplorerPanel.current.choose(known);
       ExplorerPanel.current.panel.reveal();
       void ExplorerPanel.current.update();
       return;
@@ -35,6 +38,11 @@ export class ExplorerPanel implements vscode.Disposable {
     });
     panel.iconPath = vscode.Uri.joinPath(extensionUri, 'resources', 'icon.png');
     ExplorerPanel.current = new ExplorerPanel(panel, extensionUri, build, resolver);
+    if (known) ExplorerPanel.current.choose(known);
+  }
+
+  private choose(root: string): void {
+    if (root !== this.root) { this.root = root; this.importIndex = undefined; }
   }
 
   /** Markdown report of the project on screen, else of the active editor's project. */

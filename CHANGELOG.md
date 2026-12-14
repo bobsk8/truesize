@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-14
+
+### Added
+- **Side bar**: a TrueSize icon in the activity bar. It shows the build total, first load, the change since the last build, any budget exceeded and the biggest packages, and opens the Build Explorer in one click. Without a build, it says how to make one.
 
 ### Fixed
 - A workspace opened through a link (a symlinked folder, or `/tmp` on macOS) lost the paths of your own files in the Build Explorer: they showed with their full real path and could not be opened.

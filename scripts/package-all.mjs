@@ -76,7 +76,7 @@ try {
   for (const target of targets) {
     const stage = path.join(work, 'stage', target);
     mkdirSync(stage, { recursive: true });
-    for (const f of ['out/extension.js', 'out/mcp.js', 'out/webview/main.js', 'out/webview/main.css', 'README.md', 'CHANGELOG.md', 'LICENSE', 'resources/icon.png', 'resources/walkthrough', '.vscodeignore', 'node_modules/esbuild']) {
+    for (const f of ['out/extension.js', 'out/mcp.js', 'out/webview/main.js', 'out/webview/main.css', 'README.md', 'CHANGELOG.md', 'LICENSE', 'resources/icon.png', 'resources/activity.svg', 'resources/walkthrough', '.vscodeignore', 'node_modules/esbuild']) {
       cpSync(path.join(root, f), path.join(stage, f), { recursive: true });
     }
     cpSync(binaryPackage(TARGETS[target]), path.join(stage, 'node_modules/@esbuild', TARGETS[target]), { recursive: true });

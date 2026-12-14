@@ -8,7 +8,7 @@
     "theme": "dark"
   },
   "description": "See what every import really costs, inline. Exact numbers from your own build's source maps, fast local estimates before you build. No network, no CPU spikes.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "author": "Rodrigo Prado",
   "repository": {
@@ -78,7 +78,8 @@
       },
       {
         "command": "truesize.showBuild",
-        "title": "TrueSize: Open Build Explorer"
+        "title": "TrueSize: Open Build Explorer",
+        "icon": "$(graph)"
       },
       {
         "command": "truesize.copyReport",
@@ -90,7 +91,8 @@
       },
       {
         "command": "truesize.rescanBuild",
-        "title": "TrueSize: Read the build again"
+        "title": "TrueSize: Read the build again",
+        "icon": "$(refresh)"
       },
       {
         "command": "truesize.clearCache",
@@ -101,6 +103,51 @@
         "title": "TrueSize: Use from AI agents (MCP)"
       }
     ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "truesize",
+          "title": "TrueSize",
+          "icon": "resources/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "truesize": [
+        {
+          "id": "truesize.build",
+          "name": "Build",
+          "icon": "resources/activity.svg",
+          "contextualTitle": "TrueSize"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "truesize.build",
+        "contents": "Open a folder with a JavaScript or TypeScript project to see what it ships.\n[Open Folder](command:workbench.action.files.openFolder)",
+        "when": "workbenchState == empty"
+      },
+      {
+        "view": "truesize.build",
+        "contents": "No build found yet. Import sizes already show in your JavaScript and TypeScript files.\nFor exact numbers, build your app with source maps (Vite: build.sourcemap: true).\n[Look for the build again](command:truesize.rescanBuild)",
+        "when": "workbenchState != empty"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "truesize.showBuild",
+          "when": "view == truesize.build",
+          "group": "navigation@1"
+        },
+        {
+          "command": "truesize.rescanBuild",
+          "when": "view == truesize.build",
+          "group": "navigation@2"
+        }
+      ]
+    },
     "configuration": {
       "title": "TrueSize",
       "properties": {

@@ -9,6 +9,7 @@ import { alignColumns, visualWidth } from './core/layout';
 import { BuildWatcher } from './buildWatcher';
 import { registerMcp } from './mcpSetup';
 import { ExplorerPanel } from './explorerPanel';
+import { SidebarView } from './sidebarView';
 
 const LANGUAGES = ['javascript', 'javascriptreact', 'typescript', 'typescriptreact', 'vue', 'svelte', 'astro'];
 
@@ -214,7 +215,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       engine.clearCaches();
       refreshVisible();
     }),
-    vscode.commands.registerCommand('truesize.showBuild', () => ExplorerPanel.show(context.extensionUri, build, engine.resolver)),
+    vscode.commands.registerCommand('truesize.showBuild', (root?: unknown) => ExplorerPanel.show(context.extensionUri, build, engine.resolver, root)),
     vscode.commands.registerCommand('truesize.copyReport', async () => {
       const text = await ExplorerPanel.report(build, engine.resolver);
       if (!text) { vscode.window.setStatusBarMessage('TrueSize: no build with source maps to report on', 4000); return; }
@@ -252,6 +253,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   ];
 
+  // ---------- side bar ----------
+
+  const sidebar = new SidebarView(build, () => settings.metric);
+  const sidebarTree = vscode.window.createTreeView('truesize.build', { treeDataProvider: sidebar });
+
   // ---------- events ----------
 
   const lockfiles = vscode.workspace.createFileSystemWatcher('**/{package-lock.json,yarn.lock,pnpm-lock.yaml,bun.lock,bun.lockb}');
@@ -259,7 +265,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   lockfiles.onDidChange(onInstall); lockfiles.onDidCreate(onInstall);
 
   context.subscriptions.push(
-    log, build, diagnostics, status, hover, lockfiles, ...commands, ...Object.values(decorations), ...registerMcp(context, log),
+    log, build, diagnostics, status, hover, lockfiles, sidebar, sidebarTree, ...commands, ...Object.values(decorations), ...registerMcp(context, log),
     build.onDidChange(refreshVisible),
     vscode.window.onDidChangeVisibleTextEditors(refreshVisible),
     vscode.window.onDidChangeActiveTextEditor((e) => { if (e) render(e.document); else status.hide(); }),
@@ -276,6 +282,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (!e.affectsConfiguration('truesize')) return;
       settings = readSettings();
       if (e.affectsConfiguration('truesize.build')) build.start();
+      sidebar.refresh();
       refreshVisible();
     }),
     { dispose: () => { clearTimeout(measuredTimer); timers.forEach(clearTimeout); timers.clear(); } },

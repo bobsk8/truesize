@@ -52,6 +52,7 @@ const good = (target = 'linux-x64', binary = 'linux-x64'): Record<string, string
   'extension/out/webview/main.js': '(()=>{})()',
   'extension/out/webview/main.css': 'body{}',
   'extension/resources/icon.png': 'png',
+  'extension/resources/activity.svg': '<svg/>',
   'extension/resources/walkthrough/inline.md': '# One number',
   'extension/node_modules/esbuild/package.json': '{}',
   'extension/node_modules/esbuild/lib/main.js': 'x',
@@ -136,6 +137,6 @@ describe('VSIX audit', () => {
     for (const [target, binary] of Object.entries(ESBUILD_FOR_TARGET)) expect(script).toContain(`'${target}': '${binary}'`);
     const shipped = readFileSync('.vscodeignore', 'utf8').split(/\r?\n/).filter((l) => l.startsWith('!')).map((l) => l.slice(1));
     expect(shipped.sort()).toEqual(['CHANGELOG.md', 'LICENSE', 'README.md', 'node_modules/@esbuild/**', 'node_modules/esbuild/**', 'out/extension.js', 'out/mcp.js',
-      'out/webview/main.css', 'out/webview/main.js', 'package.json', 'resources/icon.png', 'resources/walkthrough/*.md'].sort());
+      'out/webview/main.css', 'out/webview/main.js', 'package.json', 'resources/activity.svg', 'resources/icon.png', 'resources/walkthrough/*.md'].sort());
   });
 });

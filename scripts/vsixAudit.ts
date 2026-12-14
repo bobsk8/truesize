@@ -65,7 +65,7 @@ const ALLOWED: RegExp[] = [
   /^extension\/LICENSE(\.txt|\.md)?$/i,
   /^extension\/out\/(extension|mcp)\.js$/,
   /^extension\/out\/webview\/main\.(js|css)$/,
-  /^extension\/resources\/icon\.png$/,
+  /^extension\/resources\/(icon\.png|activity\.svg)$/,
   /^extension\/resources\/walkthrough\/[a-z-]+\.md$/,
   /^extension\/node_modules\/esbuild\/(package\.json|README\.md|LICENSE\.md|install\.js|bin\/esbuild|lib\/main\.(js|d\.ts))$/,
   /^extension\/node_modules\/@esbuild\/[a-z0-9-]+\/(package\.json|README\.md|esbuild\.exe|bin\/esbuild)$/,
