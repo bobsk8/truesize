@@ -10,6 +10,10 @@ type View = 'byPackage' | 'byChunk';
 interface Importer { rel: string; file: string; line: number }
 interface Drawn { node: XNode; rect: Rect; depth: number; group: boolean; hue: number; center?: boolean }
 type Chart = 'map' | 'rings';
+const CHART_ICON: Record<Chart, string> = {
+  map: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="13" rx="1.5"/><rect x="10" y="1.5" width="4.5" height="6" rx="1.2"/><rect x="10" y="9" width="4.5" height="5.5" rx="1.2"/></svg>',
+  rings: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.3"/><circle cx="8" cy="8" r="5.6" fill="none" stroke-width="2" stroke-dasharray="9 2.2"/></svg>',
+};
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): any; setState(s: unknown): void };
 const vscode = acquireVsCodeApi();
@@ -48,8 +52,8 @@ document.body.innerHTML = `
     </div>
     <div class="total"><span id="total">–</span><span class="unit" id="unit"></span></div>
     <div class="controls">
+      <div class="seg chart-switch" id="chart" role="tablist" aria-label="Chart"></div>
       <div class="seg" id="metric"></div>
-      <div class="seg" id="chart"></div>
       <div class="seg" id="view"></div>
       <label class="search"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input id="q" placeholder="Find a package or file" spellcheck="false"/></label>
       <button class="icon" id="rescan" title="Rescan build output"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg></button>
@@ -570,7 +574,7 @@ function renderHeader(): void {
   $('#sub').textContent = `${data.files} file${data.files === 1 ? '' : 's'} · built ${ago(Date.now() - data.builtAt)}${data.firstLoad ? ` · first load ${fmt(data.firstLoad[metric])}` : ''}`;
   $('#metric').innerHTML = METRICS.map((m) => `<button data-metric="${m}" class="${m === metric ? 'on' : ''}">${METRIC_LABEL[m]}</button>`).join('');
   $('#chart').innerHTML = (['map', 'rings'] as Chart[]).map((k) =>
-    `<button data-chart="${k}" class="${k === chart ? 'on' : ''}" title="${k === 'map' ? 'Boxes: compare sizes' : 'Rings: follow the hierarchy'}">${k === 'map' ? 'Map' : 'Rings'}</button>`).join('');
+    `<button data-chart="${k}" role="tab" aria-selected="${k === chart}" class="${k === chart ? 'on' : ''}" title="${k === 'map' ? 'Boxes: compare sizes' : 'Rings: follow the hierarchy'}">${CHART_ICON[k]}<span>${k === 'map' ? 'Map' : 'Rings'}</span></button>`).join('');
   $('#view').innerHTML = (['byPackage', 'byChunk'] as View[]).map((v) =>
     `<button data-view="${v}" class="${v === view ? 'on' : ''}">${v === 'byPackage' ? 'Packages' : 'Files'}</button>`).join('');
 }
