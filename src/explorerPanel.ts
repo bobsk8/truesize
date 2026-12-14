@@ -1,17 +1,12 @@
 import * as vscode from 'vscode';
-import * as path from 'node:path';
-import { promises as fs } from 'node:fs';
 import { APP, UNKNOWN, type BuildReport } from './core/buildReport';
 import { buildExplorer } from './core/explorer';
 import type { PackageResolver } from './core/resolve';
-import { scanImports } from './core/scanImports';
-import { parseBareSpecifier } from './core/specifier';
+import { indexImporters, type Importer } from './core/project';
 import type { BuildWatcher } from './buildWatcher';
 
 const SOURCE_GLOB = '**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,vue,svelte,astro}';
 const SOURCE_EXCLUDE = '{**/node_modules/**,**/dist/**,**/build/**,**/out/**,**/.next/**,**/.output/**,**/.svelte-kit/**,**/coverage/**}';
-
-interface Importer { rel: string; file: string; line: number }
 
 /**
  * The Build Explorer: a webview with a zoomable treemap of the real build.
@@ -108,33 +103,9 @@ export class ExplorerPanel implements vscode.Disposable {
     if (this.importIndex) return this.importIndex;
     const root = this.report?.root;
     this.importIndex = (async () => {
-      const index = new Map<string, Importer[]>();
-      if (!root) return index;
+      if (!root) return new Map<string, Importer[]>();
       const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, SOURCE_GLOB), SOURCE_EXCLUDE, 4000);
-      await Promise.all(uris.map(async (uri) => {
-        let text: string;
-        try { text = await fs.readFile(uri.fsPath, 'utf8'); } catch { return; }
-        if (text.length > 2_000_000) return;
-        const lineStarts = [0];
-        for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
-        const lineOf = (offset: number) => {
-          let lo = 0;
-          let hi = lineStarts.length - 1;
-          while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (lineStarts[mid] <= offset) lo = mid; else hi = mid - 1; }
-          return lo;
-        };
-        const seen = new Set<string>();
-        for (const ref of scanImports(text)) {
-          if (ref.typeOnly) continue;
-          const bare = parseBareSpecifier(ref.specifier);
-          if (!bare || seen.has(bare.pkg)) continue;
-          seen.add(bare.pkg); // one entry per file is enough to find it
-          const list = index.get(bare.pkg) ?? index.set(bare.pkg, []).get(bare.pkg)!;
-          list.push({ rel: path.relative(root, uri.fsPath).replace(/\\/g, '/'), file: uri.fsPath, line: lineOf(ref.start) });
-        }
-      }));
-      for (const list of index.values()) list.sort((a, b) => a.rel.localeCompare(b.rel));
-      return index;
+      return indexImporters(root, uris.map((u) => u.fsPath));
     })();
     return this.importIndex;
   }

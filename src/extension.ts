@@ -4,6 +4,7 @@ import { Engine, shownSize, type EngineSettings, type Item, type Metric } from '
 import { formatAge, formatBytes } from './core/format';
 import { alignColumns, visualWidth } from './core/layout';
 import { BuildWatcher } from './buildWatcher';
+import { registerMcp } from './mcpSetup';
 import { ExplorerPanel } from './explorerPanel';
 
 const LANGUAGES = ['javascript', 'javascriptreact', 'typescript', 'typescriptreact', 'vue', 'svelte', 'astro'];
@@ -291,7 +292,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   lockfiles.onDidChange(onInstall); lockfiles.onDidCreate(onInstall);
 
   context.subscriptions.push(
-    log, build, diagnostics, status, hover, lockfiles, ...commands, ...Object.values(decorations),
+    log, build, diagnostics, status, hover, lockfiles, ...commands, ...Object.values(decorations), ...registerMcp(context, log),
     build.onDidChange(refreshVisible),
     vscode.window.onDidChangeVisibleTextEditors(refreshVisible),
     vscode.window.onDidChangeActiveTextEditor((e) => { if (e) render(e.document); else status.hide(); }),

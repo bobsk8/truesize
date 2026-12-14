@@ -25,6 +25,22 @@ Click the size in the status bar (or run **TrueSize: Open Build Explorer**) for 
 
 ![Package details](resources/explorer-package.jpg)
 
+## For AI agents (MCP)
+
+Coding agents add imports without knowing their weight. TrueSize gives them the same numbers you see, through a local MCP server (stdio, no network):
+
+| Tool | What the agent learns |
+|---|---|
+| `check_imports` | What these import lines would **add** to the real build, before writing them |
+| `build_report` | Total, first load, your code vs dependencies, heaviest packages, duplicates |
+| `why_package` | Who imports a package (file:line), which packages pull it in, which build files carry it |
+| `size_snapshot` / `size_diff` | Snapshot before a change, rebuild, then see exactly what grew or shrank |
+
+- **Copilot in VS Code**: nothing to set up, TrueSize shows up in the agent's tools.
+- **Claude Code, Codex, Cursor and others**: run **TrueSize: Use from AI agents (MCP)**; it copies the command or JSON for your agent. Needs Node.js.
+
+Like the rest of TrueSize, the server reports measurements only: it never suggests packages.
+
 ## Status bar
 
 Total for the open file, the heaviest imports and your whole build at a glance. It turns yellow when the file goes over your budget.

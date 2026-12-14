@@ -45,7 +45,8 @@
     "onLanguage:typescriptreact",
     "onLanguage:vue",
     "onLanguage:svelte",
-    "onLanguage:astro"
+    "onLanguage:astro",
+    "onMcpCollection:truesize"
   ],
   "main": "./out/extension.js",
   "extensionKind": [
@@ -77,6 +78,10 @@
       {
         "command": "truesize.clearCache",
         "title": "TrueSize: Clear size cache"
+      },
+      {
+        "command": "truesize.setupAgents",
+        "title": "TrueSize: Use from AI agents (MCP)"
       }
     ],
     "configuration": {
@@ -158,7 +163,13 @@
           "description": "Package names to never measure."
         }
       }
-    }
+    },
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "truesize",
+        "label": "TrueSize"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run typecheck && node esbuild.mjs --production",

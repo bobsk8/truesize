@@ -1,5 +1,6 @@
 **
 !out/extension.js
+!out/mcp.js
 !out/webview/main.js
 !out/webview/main.css
 !node_modules/esbuild/**

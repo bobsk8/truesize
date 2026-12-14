@@ -2,6 +2,9 @@
 // webview into out/webview/main.{js,css}.
 // esbuild itself stays external: it is a runtime dependency with a native binary.
 import * as esbuild from 'esbuild';
+import { readFileSync } from 'node:fs';
+
+const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
@@ -16,6 +19,20 @@ const builds = [
     platform: 'node',
     target: 'node18',
     external: ['vscode', 'esbuild'],
+    sourcemap: !production,
+    minify: production,
+    logLevel: 'info',
+  },
+  {
+    // The MCP server for AI agents: plain Node, no VS Code API.
+    entryPoints: ['src/mcp/main.ts'],
+    bundle: true,
+    outfile: 'out/mcp.js',
+    format: 'cjs',
+    platform: 'node',
+    target: 'node18',
+    external: ['esbuild'],
+    define: { __TRUESIZE_VERSION__: JSON.stringify(version) },
     sourcemap: !production,
     minify: production,
     logLevel: 'info',

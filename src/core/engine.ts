@@ -52,6 +52,7 @@ export class Engine {
   private readonly estimator = new Estimator();
   /** Measurement failures by cache key, kept for the session so we never retry in a loop. */
   private readonly failures = new Map<string, string>();
+  private readonly inflight = new Map<string, Promise<void>>();
 
   constructor(
     readonly cache: SizeCache,
@@ -91,15 +92,28 @@ export class Engine {
     const trusted = report && report.builtAt >= info.installedAt ? report : undefined;
     if (estimate) return { kind: 'sized', estimate, build, added: trusted ? addedTo(trusted, estimate) : undefined };
     const failed = this.failures.get(key);
-    if (failed === undefined) {
-      void this.estimator.estimate(req, key).then((r) => {
+    if (failed === undefined && !this.inflight.has(key)) {
+      const p = this.estimator.estimate(req, key).then((r) => {
         if (r.ok) this.cache.set(key, r.m);
         else this.failures.set(key, r.message);
+        this.inflight.delete(key);
         this.onMeasured();
       });
+      this.inflight.set(key, p);
     }
     if (build) return { kind: 'sized', build };
     return failed === undefined ? { kind: 'pending' } : { kind: 'failed', message: failed };
+  }
+
+  /** Like analyze, but waits until every import is measured (or failed). For callers without live updates. */
+  async settle(file: string, text: string, s: EngineSettings): Promise<Item[]> {
+    let items = await this.analyze(file, text, s);
+    // A package already in the build shows as sized before its own estimate lands: wait for that too.
+    for (let round = 0; round < 3 && this.inflight.size; round++) {
+      await Promise.all(this.inflight.values());
+      items = await this.analyze(file, text, s);
+    }
+    return items;
   }
 
   clearCaches(): void {

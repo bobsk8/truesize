@@ -40,7 +40,7 @@ export async function run(): Promise<void> {
 
   // Commands are registered.
   const all = await vscode.commands.getCommands(true);
-  for (const c of ['truesize.toggle', 'truesize.rescanBuild', 'truesize.clearCache', 'truesize.showBuild']) {
+  for (const c of ['truesize.toggle', 'truesize.rescanBuild', 'truesize.clearCache', 'truesize.showBuild', 'truesize.setupAgents']) {
     assert.ok(all.includes(c), `missing command ${c}`);
   }
 
