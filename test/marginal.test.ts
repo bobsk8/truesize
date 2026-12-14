@@ -72,6 +72,38 @@ describe('cost added to a real build', () => {
   });
 });
 
+describe('a package with more than one entry file', () => {
+  // moment is the well-known case: "main" is a UMD file, "jsnext:main" an ES module. Vite picks the
+  // second, webpack the first. The import adds nothing to a build that already ships either one.
+  const LEGACY = {
+    'node_modules/legacy/package.json': JSON.stringify({ name: 'legacy', version: '1.0.0', main: './umd.js', 'jsnext:main': './dist/esm.js' }),
+    'node_modules/legacy/umd.js': `module.exports = function legacy() { return ${JSON.stringify('u'.repeat(4000))}; };`,
+    'node_modules/legacy/dist/esm.js': `export default function legacy() { return ${JSON.stringify('e'.repeat(4000))}; }`,
+  };
+  const addedBy = async (mainFields: string[]) => {
+    const root = makeProject({ ...LEGACY, 'src/main.js': `import legacy from 'legacy'; console.log(legacy());`, 'src/new.js': '' });
+    await esbuild.build({
+      entryPoints: [path.join(root, 'src/main.js')], bundle: true, minify: true, sourcemap: true, format: 'esm', mainFields,
+      outdir: path.join(root, 'dist'), logLevel: 'silent',
+    });
+    const report = await analyzeBuild(root, [path.join(root, 'dist/main.js.map')]);
+    const engine = new Engine(new SizeCache(null), () => report, () => {});
+    const [item] = await engine.settle(path.join(root, 'src/new.js'), `import legacy from 'legacy';\n`, settings);
+    return { report, state: item.state.kind === 'sized' ? item.state : undefined };
+  };
+
+  it('is measured through the entry the build used: the ES module one', async () => {
+    const { report, state } = await addedBy(['jsnext:main', 'main']);
+    expect([...report.modules.keys()]).toContain('legacy/dist/esm.js');
+    expect(state?.added).toMatchObject({ minified: 0, approx: false });
+  });
+  it('is measured through the entry the build used: the main one', async () => {
+    const { report, state } = await addedBy(['main']);
+    expect([...report.modules.keys()]).toContain('legacy/umd.js');
+    expect(state?.added).toMatchObject({ minified: 0, approx: false });
+  });
+});
+
 describe('isBarrelSource', () => {
   it('recognises files that only re-export', () => {
     expect(isBarrelSource(`// re-exports\nexport * from "./a.js";\nexport * as b from './b.js';\nexport { c, d as e } from './c.js';\nimport x from './x.js';\nexport { x };`)).toBe(true);

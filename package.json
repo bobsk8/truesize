@@ -8,13 +8,17 @@
     "theme": "dark"
   },
   "description": "See what every import really costs, inline. Exact numbers from your own build's source maps, fast local estimates before you build. No network, no CPU spikes.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "author": "Rodrigo Prado",
   "repository": {
     "type": "git",
     "url": "https://github.com/bobsk8/truesize"
   },
+  "bugs": {
+    "url": "https://github.com/bobsk8/truesize/issues"
+  },
+  "homepage": "https://github.com/bobsk8/truesize#readme",
   "engines": {
     "vscode": "^1.85.0"
   },

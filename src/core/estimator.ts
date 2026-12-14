@@ -16,7 +16,7 @@ const BUILTINS = new Set(builtinModules);
 const WORKDIR = process.cwd();
 
 /** Bump when the measuring method changes, so cached numbers are recomputed. */
-export const ENGINE_VERSION = 4;
+export const ENGINE_VERSION = 5;
 
 export type Platform = 'browser' | 'node';
 
@@ -47,6 +47,8 @@ export interface EstimateRequest {
   /** Packages treated as shared with the app and left out of the cost. */
   externals: string[];
   platform: Platform | 'auto';
+  /** The package.json entry field the project's bundler uses for this package, when it is not esbuild's own choice. */
+  entryField?: 'module' | 'jsnext:main' | 'main';
   /** Which installed copy this is (folder + install time): the same name and version elsewhere is measured on its own. */
   identity?: string;
   /** Workspace folder. With it, a bundle that pulls in a file from outside it (and outside any node_modules) is not reported. */
@@ -76,7 +78,7 @@ export function entryFor(ref: ImportRef): string {
 export function cacheKey(req: EstimateRequest): string {
   return [
     ENGINE_VERSION, esbuild.version, req.pkg, req.version, req.platform,
-    [...req.externals].sort().join(','), entryFor(req.ref), req.identity ?? '',
+    [...req.externals].sort().join(','), entryFor(req.ref), req.identity ?? '', req.entryField ?? '',
   ].join('|');
 }
 
@@ -149,6 +151,8 @@ export class Estimator {
           // Packages are measured as published. The workspace's tsconfig.json (its `paths` could
           // point an import at any file on disk) is not consulted.
           tsconfigRaw: '{}',
+          // Measure the same entry file the project's own build ships.
+          ...(req.entryField ? { mainFields: [req.entryField, ...(platform === 'node' ? ['main', 'module'] : ['browser', 'module', 'main'])] } : {}),
           absWorkingDir: WORKDIR,
           bundle: true,
           write: false,

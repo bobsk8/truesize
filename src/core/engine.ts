@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { SizeCache } from './cache';
 import { Estimator, cacheKey, type Measurement, type Platform, type Sizes } from './estimator';
-import { PackageResolver, type PackageInfo } from './resolve';
+import { ENTRY_FIELDS, type EntryField, PackageResolver, type PackageInfo } from './resolve';
 import { scanImports, type ImportRef } from './scanImports';
 import { parseBareSpecifier } from './specifier';
 import type { BuildReport, PackageInBuild } from './buildReport';
@@ -89,7 +89,8 @@ export class Engine {
   }
 
   private stateFor(ref: ImportRef, info: PackageInfo, dir: string, report: BuildReport | undefined, s: EngineSettings): ItemState {
-    const req = { ref, pkg: info.name, version: info.version, resolveDir: dir, externals: info.peers, platform: s.platform, identity: `${info.dir}@${info.installedAt}`, boundary: s.boundary };
+    const trustedBuild = report && report.builtAt >= info.installedAt ? report : undefined;
+    const req = { ref, pkg: info.name, version: info.version, resolveDir: dir, externals: info.peers, platform: s.platform, identity: `${info.dir}@${info.installedAt}`, boundary: s.boundary, entryField: trustedBuild && entryFieldOf(info, trustedBuild) };
     const key = cacheKey(req);
     const estimate = this.cache.get(key);
 
@@ -147,6 +148,21 @@ export function shownSize(state: ItemState, metric: Metric): { bytes: number; ex
  * does not ship count in full, modules it ships count only for the bytes beyond
  * what is already there. A package the app already bundles costs ~0 again.
  */
+/**
+ * The package.json field the build's bundler used as this package's entry, when
+ * it differs from the one esbuild picks ("module", then "main"). Vite also reads
+ * "jsnext:main"; webpack does not. Measuring through another entry file than the
+ * build ships would count the whole package as new.
+ */
+export function entryFieldOf(info: Pick<PackageInfo, 'name' | 'entries'>, report: Pick<BuildReport, 'modules'>): EntryField | undefined {
+  const entries = info.entries;
+  if (!entries) return undefined;
+  const shipped = (rel: string) => [rel, `${rel}.js`, `${rel}/index.js`].some((f) => report.modules.has(`${info.name}/${f}`));
+  const own = entries.module ?? entries.main;
+  if (own && shipped(own)) return undefined;
+  return ENTRY_FIELDS.find((f) => entries[f] !== undefined && entries[f] !== own && shipped(entries[f]!));
+}
+
 /** A shipped module at least this share of the estimated size counts as fully shipped. */
 const SAME_MODULE = 0.9;
 

@@ -10,6 +10,27 @@ export interface PackageInfo {
   peers: string[];
   /** When this copy was installed (package.json mtime). Lets us spot a build older than the install. */
   installedAt: number;
+  /**
+   * Entry files by package.json field, relative to the package ("main", "module",
+   * "jsnext:main"). Bundlers disagree on which one wins; absent when the package
+   * has an "exports" map, which they all follow.
+   */
+  entries?: Partial<Record<EntryField, string>>;
+}
+
+export const ENTRY_FIELDS = ['module', 'jsnext:main', 'main'] as const;
+export type EntryField = typeof ENTRY_FIELDS[number];
+
+function entriesOf(json: Record<string, any>): PackageInfo['entries'] {
+  if (json.exports !== undefined) return undefined;
+  const out: NonNullable<PackageInfo['entries']> = {};
+  for (const field of ENTRY_FIELDS) {
+    const value = json[field];
+    if (typeof value !== 'string' || value.length > 300) continue;
+    const rel = path.posix.normalize(value.replace(/\\/g, '/')).replace(/^\.\//, '');
+    if (rel && !rel.startsWith('..') && !rel.startsWith('/')) out[field] = rel;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /**
@@ -53,6 +74,7 @@ export class PackageResolver {
           dir: realDir,
           peers: Object.keys(json.peerDependencies ?? {}).filter((p) => p !== pkg),
           installedAt,
+          entries: entriesOf(json),
         };
       }
       const parent = path.dirname(dir);

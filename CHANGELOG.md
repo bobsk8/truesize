@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-14
 
 ### Added
 - **List view** in the Build Explorer: a sortable table next to Map and Rings.
@@ -23,6 +23,7 @@
 - The whole-build screen no longer repeats the total in the side panel; list bars show the share of the build.
 - The hover no longer links to npm: nothing in it leaves your machine.
 - **TrueSize: Rescan build output** is now **TrueSize: Read the build again**.
+- New icon.
 
 ### Fixed
 - Size bars in the Explorer side panel were invisible inside VS Code (the Content Security Policy blocked inline styles).
@@ -32,6 +33,7 @@
 - The size cache was not saved when VS Code closed; per-document timers leaked.
 - A hostile source map could make bytes count twice, or split a character in two.
 - A budget such as `0.2 B` was read as zero.
+- A package with more than one entry file (such as `moment`) was measured through another file than the one your build ships, so an import you already had showed as new.
 
 ### Security
 - Paths from source maps, the webview and MCP arguments never lead to a read outside the workspace folder; source maps and HTML files have size limits.
