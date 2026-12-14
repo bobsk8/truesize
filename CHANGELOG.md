@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A workspace opened through a link (a symlinked folder, or `/tmp` on macOS) lost the paths of your own files in the Build Explorer: they showed with their full real path and could not be opened.
+
 ## 0.2.0 - 2026-12-14
 
 ### Added

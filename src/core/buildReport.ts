@@ -62,6 +62,8 @@ export interface BuildReport {
   root: string;
   /** The trusted folder (workspace folder). Nothing outside it is ever read, whatever a source map says. */
   boundary: string;
+  /** `boundary` with links resolved, when that is another path: bundlers write the real one into source maps. */
+  realBoundary?: string;
   /** Newest modification time among the analysed files. */
   builtAt: number;
   files: number;
@@ -102,6 +104,8 @@ export async function analyzeBuild(root: string, mapFiles: string[], opts: Analy
   const report: BuildReport = {
     root, boundary, builtAt: 0, files: 0, total: { minified: 0, gzip: 0, brotli: 0 }, packages: new Map(), modules: new Map(), chunks: [], copies: new Map(), dependents: new Map(), warnings: [],
   };
+  const real = await fs.realpath(boundary).catch(() => boundary);
+  if (path.relative(boundary, real) !== '') report.realBoundary = real;
   await Promise.all(mapFiles.map((mapFile) => QUEUE.run(async () => {
     if (!(await realInside(boundary, mapFile))) return; // never follow a path, or a link, out of the workspace
     try {
@@ -215,7 +219,7 @@ async function findCopies(report: BuildReport): Promise<void> {
 }
 
 /** Where a source map's source lives: an absolute file, or a virtual module. */
-export function resolveSource(root: string, mapFile: string, source: string): { id: string; file?: string } {
+export function resolveSource(root: string, mapFile: string, source: string, link?: { real: string; opened: string }): { id: string; file?: string } {
   if (!source) return { id: '' };
   let file: string | undefined;
   if (source.includes('\0')) return { id: source.replace(/\0/g, '') };
@@ -224,6 +228,8 @@ export function resolveSource(root: string, mapFile: string, source: string): { 
   else if (source.startsWith('file://')) file = fileURLToPath(source);
   else if (/^[a-zA-Z][\w+.-]*:/.test(source)) return { id: source };
   else file = path.resolve(path.dirname(mapFile), stripQuery(source));
+  // The workspace was opened through a link: name the file under the folder that was opened, not the real one.
+  if (link && !isInside(link.opened, file) && isInside(link.real, file)) file = path.join(link.opened, path.relative(link.real, file));
   const rel = path.relative(root, file);
   const id = (rel.startsWith('..') || path.isAbsolute(rel) ? file : rel).replace(/\\/g, '/');
   return { id, file };
@@ -291,7 +297,7 @@ async function analyzeOne(mapFile: string, report: BuildReport): Promise<void> {
     perPkg.set(pkg, (perPkg.get(pkg) ?? 0) + bytes);
     if (bytes <= 0) continue;
     if (unmapped) { modules.push({ id: UNKNOWN, pkg, bytes }); continue; }
-    const { id, file } = resolveSource(report.root, mapFile, source);
+    const { id, file } = resolveSource(report.root, mapFile, source, report.realBoundary ? { real: report.realBoundary, opened: report.boundary } : undefined);
     // A source outside the workspace keeps its name for display, but is never opened or read.
     modules.push({ id, file: file && isInside(report.boundary, file) ? file : undefined, pkg, bytes, copy: pkg === APP ? undefined : copyDir(id, pkg) });
   }

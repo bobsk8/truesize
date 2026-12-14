@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import * as esbuild from 'esbuild';
 import * as path from 'node:path';
-import { readFileSync } from 'node:fs';
-import { analyzeBuild, APP, UNKNOWN } from '../src/core/buildReport';
+import { mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { analyzeBuild, APP, resolveSource, UNKNOWN } from '../src/core/buildReport';
+import { isInside, realInside } from '../src/core/paths';
 import { attributeBytes, forEachSegment, UNMAPPED } from '../src/core/sourcemap';
 import { packageFromPath } from '../src/core/specifier';
 import { CJS_PKG, ESM_PKG, makeProject } from './helpers';
@@ -70,5 +72,47 @@ describe('analyzeBuild vs. ground truth', () => {
     expect(report.packages.get('shaky')!.gzip).toBeLessThan(report.packages.get('shaky')!.minified);
     // Unmapped = bundler runtime helpers + the sourceMappingURL comment.
     expect(report.packages.get(UNKNOWN)?.minified ?? 0).toBeLessThan(1000);
+  });
+});
+
+describe('a workspace opened through a link', () => {
+  it('keeps your files under the folder you opened, so they can still be opened', async () => {
+    // Bundlers resolve links, so the map names the real folder (macOS: /var is a link to /private/var).
+    const real = realpathSync.native(makeProject({ 'src/a.js': `console.log(${JSON.stringify('a'.repeat(300))});` }));
+    const link = path.join(mkdtempSync(path.join(tmpdir(), 'truesize-link-')), 'ws');
+    symlinkSync(real, link, 'junction');
+    await esbuild.build({ entryPoints: [path.join(real, 'src/a.js')], bundle: true, minify: true, sourcemap: true, format: 'esm', outdir: path.join(real, 'dist'), logLevel: 'silent' });
+    const mapFile = path.join(real, 'dist/a.js.map');
+    const map = JSON.parse(readFileSync(mapFile, 'utf8'));
+    map.sources = map.sources.map((s: string) => path.resolve(path.dirname(mapFile), s));
+    writeFileSync(mapFile, JSON.stringify(map));
+
+    const report = await analyzeBuild(link, [path.join(link, 'dist/a.js.map')]);
+    const mine = report.chunks[0].modules.find((m) => m.pkg === APP)!;
+    expect(mine.id).toBe('src/a.js');
+    expect(mine.file).toBe(path.join(link, 'src', 'a.js'));
+  });
+
+  it('never names a file outside the folder that was opened', async () => {
+    const real = realpathSync.native(makeProject({ 'src/a.js': 'x' }));
+    const outside = realpathSync.native(makeProject({ 'secret.js': 'x' }));
+    const link = path.join(mkdtempSync(path.join(tmpdir(), 'truesize-link-')), 'ws');
+    symlinkSync(real, link, 'junction');
+    const names = { real, opened: link };
+    const map = path.join(link, 'dist/a.js.map');
+
+    // Inside the real folder: named under the folder that was opened.
+    expect(resolveSource(link, map, path.join(real, 'src/a.js'), names).file).toBe(path.join(link, 'src', 'a.js'));
+    // A sibling with the same prefix, a way up and out, another folder: left as they are, outside.
+    for (const src of [`${real}-evil/x.js`, `${real}/../x.js`, path.join(outside, 'secret.js')]) {
+      const { file } = resolveSource(link, map, src, names);
+      expect(file).toBe(path.resolve(src));
+      expect(isInside(link, file!)).toBe(false);
+    }
+    // A link inside the workspace that points out of it: named, but never really inside.
+    symlinkSync(outside, path.join(real, 'out'), 'junction');
+    const { file } = resolveSource(link, map, path.join(real, 'out/secret.js'), names);
+    expect(file).toBe(path.join(link, 'out', 'secret.js'));
+    expect(await realInside(link, file!)).toBe(false);
   });
 });
